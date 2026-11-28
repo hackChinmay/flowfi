@@ -53,4 +53,18 @@ export interface UserFinancialSummary {
   monthlyAggregates: Record<string, { income: number; expense: number }>;
   categoryTotals: Record<string, number>;
   updatedAt: string;
+  version?: number;
+  lastMutationId?: string;
+  reconciledAt?: string;
+  isPartial?: boolean;
 }
+
+export interface ReconciliationResult {
+  isConsistent: boolean;
+  discrepancies: string[];
+  repaired: boolean;
+  previousSummary: UserFinancialSummary | null;
+  reconciledSummary: UserFinancialSummary;
+}
+
+export type AggregateSyncStatus = "idle" | "syncing" | "synced" | "stale" | "error";

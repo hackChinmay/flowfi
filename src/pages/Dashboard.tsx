@@ -22,7 +22,7 @@ import ErrorRetryBanner from "@/components/ErrorRetryBanner";
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { transactions: txns, summary, error: txnsError, refresh } = useTransactions();
+  const { transactions: txns, summary, syncStatus, error: txnsError, refresh } = useTransactions();
   const navigate = useNavigate();
 
   const [tipPage, setTipPage] = useState(0);
@@ -159,7 +159,15 @@ export default function Dashboard() {
         <div className="absolute -top-8 -right-8 w-32 h-32 rounded-full bg-white/10 blur-sm" />
         <div className="absolute -bottom-6 -left-4 w-24 h-24 rounded-full bg-white/5" />
         <div className="relative">
-          <p id="total-balance-heading" className="text-sm opacity-80 font-medium">Total Balance</p>
+          <div className="flex items-center justify-between">
+            <p id="total-balance-heading" className="text-sm opacity-80 font-medium">Total Balance</p>
+            {syncStatus === "syncing" && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/20 text-white animate-pulse" role="status">Syncing...</span>
+            )}
+            {syncStatus === "stale" && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/30 text-amber-100" role="status">Offline (Pending Sync)</span>
+            )}
+          </div>
           <p className="text-3xl font-bold mt-1 animate-count-up">{formatCurrency(balance)}</p>
           <div className="flex gap-6 mt-4">
             <div className="flex items-center gap-2">

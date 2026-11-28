@@ -380,4 +380,25 @@ describe("Firestore Security Rules Emulator Real Authorization Tests", () => {
       })
     );
   });
+
+  // 23. Unauthenticated client cannot read or write aggregate summary
+  it("Case 23: Unauthenticated client cannot read or write aggregate summary", async () => {
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+    const targetSummaryRef = doc(unauthDb, "users", "user_A", "aggregates", "summary");
+    await assertFails(getDoc(targetSummaryRef));
+    await assertFails(
+      setDoc(targetSummaryRef, {
+        userId: "user_A",
+        totalIncome: 1000,
+        balance: 1000,
+      })
+    );
+  });
+
+  // 24. User B cannot delete or tamper with User A's aggregate subcollection
+  it("Case 24: User B cannot delete or tamper with User A's aggregate subcollection", async () => {
+    const userBDb = testEnv.authenticatedContext("user_B", { email: "user_b@flowfi.com" }).firestore();
+    const targetSummaryRef = doc(userBDb, "users", "user_A", "aggregates", "summary");
+    await assertFails(deleteDoc(targetSummaryRef));
+  });
 });

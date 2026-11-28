@@ -33,7 +33,7 @@ type TabType = "monthly" | "categories";
 export default function Analytics() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const { transactions: txns, summary, error: txnsError, refresh } = useTransactions();
+  const { transactions: txns, summary, syncStatus, error: txnsError, refresh } = useTransactions();
   const [tab, setTab] = useState<TabType>("monthly");
 
   // 🧠 CALCULATIONS WITH FINANCIAL INTEGRITY & BOUNDED DATA SCALING
@@ -94,7 +94,12 @@ export default function Analytics() {
 
       {/* HEADER */}
       <div className="flex justify-between items-center">
-        <h1 className="text-xl font-bold">Analytics</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="text-xl font-bold">Analytics</h1>
+          {syncStatus === "syncing" && (
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary animate-pulse" role="status">Syncing...</span>
+          )}
+        </div>
         <ThemeToggle />
       </div>
 

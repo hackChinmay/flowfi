@@ -27,7 +27,9 @@ export type {
   TransactionInput,
   TransactionUpdates,
   TransactionRecord,
-  UserFinancialSummary
+  UserFinancialSummary,
+  ReconciliationResult,
+  AggregateSyncStatus
 } from "@/types/transaction";
 
 import type {
@@ -35,8 +37,10 @@ import type {
   TransactionInput,
   TransactionUpdates,
   TransactionRecord,
-  UserFinancialSummary
+  UserFinancialSummary,
+  ReconciliationResult
 } from "@/types/transaction";
+import { logError } from "./errorHandler";
 
 export {
   EXPENSE_CATEGORIES,
@@ -165,24 +169,18 @@ export const getUserFinancialSummary = async (userId: string): Promise<UserFinan
   return snap.data() as UserFinancialSummary;
 };
 
+// Map of active synchronization promises per userId to guarantee sequential execution
+const activeSyncPromises = new Map<string, Promise<UserFinancialSummary>>();
+const pendingSyncScheduled = new Map<string, boolean>();
+
 /**
- * Re-computes and syncs the maintained user financial summary aggregate document.
- * Runs atomically on write operations to ensure O(1) lifetime summary retrieval
- * without loading complete transaction collections on page loads.
+ * Calculates raw aggregates from a transaction array with integer-paise math.
  */
-export const syncUserFinancialSummary = async (userId: string): Promise<UserFinancialSummary> => {
-  const currentUid = auth.currentUser?.uid;
-  if (!currentUid || currentUid !== userId) {
-    throw new Error("Unauthorized: Cannot modify another user's financial summary");
-  }
-
-  const q = query(
-    collection(db, "transactions"),
-    where("userId", "==", userId)
-  );
-  const snapshot = await getDocs(q);
-  const transactions = snapshot.docs.map(docSnap => mapDocToTransaction(docSnap.id, docSnap.data()));
-
+export const calculateAggregatesFromTransactions = (
+  userId: string,
+  transactions: Transaction[],
+  existingVersion: number = 0
+): UserFinancialSummary => {
   const totalIncome = calculateTotalIncome(transactions);
   const totalExpenses = calculateTotalExpenses(transactions);
   const balance = calculateBalance(totalIncome, totalExpenses);
@@ -203,7 +201,7 @@ export const syncUserFinancialSummary = async (userId: string): Promise<UserFina
     }
   }
 
-  const summary: UserFinancialSummary = {
+  return {
     userId,
     totalIncome,
     totalExpenses,
@@ -211,13 +209,318 @@ export const syncUserFinancialSummary = async (userId: string): Promise<UserFina
     transactionCount: transactions.length,
     monthlyAggregates,
     categoryTotals,
+    version: existingVersion + 1,
     updatedAt: new Date().toISOString(),
   };
+};
+
+/**
+ * Applies an incremental delta to an existing aggregate summary when offline or for optimistic updates.
+ * Prevents corrupted totals when offline cache only has partial transactions.
+ */
+export const applyOfflineAggregateDelta = (
+  current: UserFinancialSummary,
+  action: "add" | "delete" | "update",
+  transaction: Transaction,
+  previousTransaction?: Transaction
+): UserFinancialSummary => {
+  let incomeDelta = 0;
+  let expenseDelta = 0;
+  let countDelta = 0;
+
+  const monthKey = transaction.date.slice(0, 7);
+  const prevMonthKey = previousTransaction ? previousTransaction.date.slice(0, 7) : monthKey;
+
+  const monthlyAggregates: Record<string, { income: number; expense: number }> = {
+    ...current.monthlyAggregates,
+  };
+  if (!monthlyAggregates[monthKey]) {
+    monthlyAggregates[monthKey] = { income: 0, expense: 0 };
+  }
+  if (prevMonthKey && !monthlyAggregates[prevMonthKey]) {
+    monthlyAggregates[prevMonthKey] = { income: 0, expense: 0 };
+  }
+
+  const categoryTotals: Record<string, number> = { ...current.categoryTotals };
+
+  if (action === "add") {
+    countDelta = 1;
+    if (transaction.type === "income") {
+      incomeDelta = transaction.amount;
+      monthlyAggregates[monthKey].income = roundCurrency(
+        (monthlyAggregates[monthKey].income || 0) + transaction.amount
+      );
+    } else {
+      expenseDelta = transaction.amount;
+      monthlyAggregates[monthKey].expense = roundCurrency(
+        (monthlyAggregates[monthKey].expense || 0) + transaction.amount
+      );
+      categoryTotals[transaction.category] = roundCurrency(
+        (categoryTotals[transaction.category] || 0) + transaction.amount
+      );
+    }
+  } else if (action === "delete") {
+    countDelta = -1;
+    if (transaction.type === "income") {
+      incomeDelta = -transaction.amount;
+      monthlyAggregates[monthKey].income = roundCurrency(
+        Math.max(0, (monthlyAggregates[monthKey].income || 0) - transaction.amount)
+      );
+    } else {
+      expenseDelta = -transaction.amount;
+      monthlyAggregates[monthKey].expense = roundCurrency(
+        Math.max(0, (monthlyAggregates[monthKey].expense || 0) - transaction.amount)
+      );
+      categoryTotals[transaction.category] = roundCurrency(
+        Math.max(0, (categoryTotals[transaction.category] || 0) - transaction.amount)
+      );
+    }
+  } else if (action === "update" && previousTransaction) {
+    countDelta = 0;
+    // Revert previous transaction
+    if (previousTransaction.type === "income") {
+      incomeDelta -= previousTransaction.amount;
+      monthlyAggregates[prevMonthKey].income = roundCurrency(
+        Math.max(0, (monthlyAggregates[prevMonthKey].income || 0) - previousTransaction.amount)
+      );
+    } else {
+      expenseDelta -= previousTransaction.amount;
+      monthlyAggregates[prevMonthKey].expense = roundCurrency(
+        Math.max(0, (monthlyAggregates[prevMonthKey].expense || 0) - previousTransaction.amount)
+      );
+      categoryTotals[previousTransaction.category] = roundCurrency(
+        Math.max(0, (categoryTotals[previousTransaction.category] || 0) - previousTransaction.amount)
+      );
+    }
+    // Apply new transaction
+    if (transaction.type === "income") {
+      incomeDelta += transaction.amount;
+      monthlyAggregates[monthKey].income = roundCurrency(
+        (monthlyAggregates[monthKey].income || 0) + transaction.amount
+      );
+    } else {
+      expenseDelta += transaction.amount;
+      monthlyAggregates[monthKey].expense = roundCurrency(
+        (monthlyAggregates[monthKey].expense || 0) + transaction.amount
+      );
+      categoryTotals[transaction.category] = roundCurrency(
+        (categoryTotals[transaction.category] || 0) + transaction.amount
+      );
+    }
+  }
+
+  const totalIncome = roundCurrency(Math.max(0, current.totalIncome + incomeDelta));
+  const totalExpenses = roundCurrency(Math.max(0, current.totalExpenses + expenseDelta));
+  const balance = calculateBalance(totalIncome, totalExpenses);
+
+  return {
+    ...current,
+    totalIncome,
+    totalExpenses,
+    balance,
+    transactionCount: Math.max(0, current.transactionCount + countDelta),
+    monthlyAggregates,
+    categoryTotals,
+    version: (current.version || 0) + 1,
+    updatedAt: new Date().toISOString(),
+  };
+};
+
+/**
+ * Re-computes and syncs the maintained user financial summary aggregate document.
+ * Concurrency Protection:
+ * - Employs a coalescing queue so simultaneous calls are serialized and never race.
+ * - Protects against offline partial cache clobbering.
+ * - Increments monotonic document version for optimistic verification.
+ */
+export const syncUserFinancialSummary = async (
+  userId: string,
+  options?: { lastMutationId?: string; allowPartial?: boolean }
+): Promise<UserFinancialSummary> => {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid || currentUid !== userId) {
+    throw new Error("Unauthorized: Cannot modify another user's financial summary");
+  }
+
+  // If a sync is already actively executing for this user, mark a pending sync and await the current one
+  if (activeSyncPromises.has(userId)) {
+    pendingSyncScheduled.set(userId, true);
+    await activeSyncPromises.get(userId);
+    // If pending sync was scheduled, run exactly one coalesced follow-up
+    if (pendingSyncScheduled.get(userId)) {
+      pendingSyncScheduled.delete(userId);
+      return syncUserFinancialSummary(userId, options);
+    }
+    const currentSummary = await getUserFinancialSummary(userId);
+    if (currentSummary) return currentSummary;
+  }
+
+  const syncExecution = (async (): Promise<UserFinancialSummary> => {
+    try {
+      const summaryRef = doc(db, "users", userId, "aggregates", "summary");
+      const existingSnap = await getDoc(summaryRef);
+      const existingSummary = existingSnap.exists()
+        ? (existingSnap.data() as UserFinancialSummary)
+        : null;
+
+      const q = query(
+        collection(db, "transactions"),
+        where("userId", "==", userId)
+      );
+      const snapshot = await getDocs(q);
+
+      // Check if results were returned from offline cache
+      const isFromCache = (snapshot as { metadata?: { fromCache?: boolean } }).metadata?.fromCache ?? false;
+
+      // Offline Partial Cache Guard:
+      // If served from cache and the number of returned docs is strictly less than existing transactionCount,
+      // the local cache is incomplete (e.g. only 50 recent records cached out of 1000).
+      // Overwriting with incomplete transactions would corrupt lifetime financial totals.
+      if (
+        isFromCache &&
+        existingSummary &&
+        existingSummary.transactionCount > snapshot.docs.length &&
+        !options?.allowPartial
+      ) {
+        logError(
+          new Error("Aborting full aggregate sync from incomplete offline cache to prevent data corruption"),
+          { userId, cachedDocs: snapshot.docs.length, existingCount: existingSummary.transactionCount }
+        );
+        return {
+          ...existingSummary,
+          isPartial: true,
+        };
+      }
+
+      const transactions = snapshot.docs.map(docSnap =>
+        mapDocToTransaction(docSnap.id, docSnap.data())
+      );
+
+      const summary = calculateAggregatesFromTransactions(
+        userId,
+        transactions,
+        existingSummary?.version ?? 0
+      );
+
+      if (options?.lastMutationId) {
+        summary.lastMutationId = options.lastMutationId;
+      }
+
+      await setDoc(summaryRef, summary);
+      return summary;
+    } finally {
+      activeSyncPromises.delete(userId);
+    }
+  })();
+
+  activeSyncPromises.set(userId, syncExecution);
+  return syncExecution;
+};
+
+/**
+ * Reconciles the stored financial aggregate against raw transactions in Firestore.
+ * Detects missing, stale, or malformed aggregates and safely rebuilds them on-demand.
+ */
+export const reconcileUserFinancialSummary = async (
+  userId: string,
+  options?: { forceRebuild?: boolean }
+): Promise<ReconciliationResult> => {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid || currentUid !== userId) {
+    throw new Error("Unauthorized: Cannot reconcile another user's financial summary");
+  }
 
   const summaryRef = doc(db, "users", userId, "aggregates", "summary");
-  await setDoc(summaryRef, summary);
+  const existingSnap = await getDoc(summaryRef);
+  const previousSummary = existingSnap.exists()
+    ? (existingSnap.data() as UserFinancialSummary)
+    : null;
 
-  return summary;
+  // Query all raw transactions for complete re-computation
+  const q = query(
+    collection(db, "transactions"),
+    where("userId", "==", userId)
+  );
+  const snapshot = await getDocs(q);
+  const transactions = snapshot.docs.map(docSnap =>
+    mapDocToTransaction(docSnap.id, docSnap.data())
+  );
+
+  const expectedSummary = calculateAggregatesFromTransactions(
+    userId,
+    transactions,
+    previousSummary?.version ?? 0
+  );
+
+  const discrepancies: string[] = [];
+
+  if (!previousSummary) {
+    discrepancies.push("Summary aggregate document does not exist");
+  } else {
+    if (previousSummary.transactionCount !== expectedSummary.transactionCount) {
+      discrepancies.push(
+        `Transaction count mismatch: stored ${previousSummary.transactionCount} vs actual ${expectedSummary.transactionCount}`
+      );
+    }
+    if (Math.abs(previousSummary.totalIncome - expectedSummary.totalIncome) > 0.001) {
+      discrepancies.push(
+        `Total income mismatch: stored ${previousSummary.totalIncome} vs actual ${expectedSummary.totalIncome}`
+      );
+    }
+    if (Math.abs(previousSummary.totalExpenses - expectedSummary.totalExpenses) > 0.001) {
+      discrepancies.push(
+        `Total expenses mismatch: stored ${previousSummary.totalExpenses} vs actual ${expectedSummary.totalExpenses}`
+      );
+    }
+    if (Math.abs(previousSummary.balance - expectedSummary.balance) > 0.001) {
+      discrepancies.push(
+        `Balance mismatch: stored ${previousSummary.balance} vs actual ${expectedSummary.balance}`
+      );
+    }
+
+    // Check monthly breakdown discrepancies
+    const allMonths = new Set([
+      ...Object.keys(previousSummary.monthlyAggregates || {}),
+      ...Object.keys(expectedSummary.monthlyAggregates || {}),
+    ]);
+    for (const m of allMonths) {
+      const prevM = previousSummary.monthlyAggregates?.[m] || { income: 0, expense: 0 };
+      const expM = expectedSummary.monthlyAggregates?.[m] || { income: 0, expense: 0 };
+      if (Math.abs(prevM.income - expM.income) > 0.001 || Math.abs(prevM.expense - expM.expense) > 0.001) {
+        discrepancies.push(`Monthly cashflow mismatch for month ${m}`);
+      }
+    }
+
+    // Check category totals discrepancies
+    const allCategories = new Set([
+      ...Object.keys(previousSummary.categoryTotals || {}),
+      ...Object.keys(expectedSummary.categoryTotals || {}),
+    ]);
+    for (const cat of allCategories) {
+      const prevCat = previousSummary.categoryTotals?.[cat] || 0;
+      const expCat = expectedSummary.categoryTotals?.[cat] || 0;
+      if (Math.abs(prevCat - expCat) > 0.001) {
+        discrepancies.push(`Category total mismatch for category ${cat}`);
+      }
+    }
+  }
+
+  const isConsistent = discrepancies.length === 0;
+  let repaired = false;
+
+  if (!isConsistent || options?.forceRebuild) {
+    expectedSummary.reconciledAt = new Date().toISOString();
+    await setDoc(summaryRef, expectedSummary);
+    repaired = true;
+  }
+
+  return {
+    isConsistent,
+    discrepancies,
+    repaired,
+    previousSummary,
+    reconciledSummary: repaired ? expectedSummary : (previousSummary || expectedSummary),
+  };
 };
 
 // Get transactions for a user scoped to authenticated user

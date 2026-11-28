@@ -266,3 +266,61 @@ flowchart TD
   }
   ```
 - Cross-account access is strictly forbidden by Firestore rules and verified via real Firebase Emulator integration tests (`Cases 21 & 22` in `emulator-rules.test.ts`).
+
+---
+
+## 11. Aggregate Synchronization Integrity, Concurrency & Idempotency Architecture (Correction 16)
+
+### 11.1 Concurrency Guarantees & Coalescing Queue
+To prevent race conditions when multiple transactions are created, edited, or deleted in rapid succession, FlowFi implements an in-flight coalescing synchronization queue in `src/lib/db.ts`:
+
+- **Coalescing Synchronization Coordinator**:
+  - `activeSyncPromises`: Map keyed by `userId` tracking active Firestore recomputation promises.
+  - `pendingSyncScheduled`: Flag indicating whether mutations occurred while a synchronization was in-flight.
+  - If three mutations fire simultaneously, they do not trigger 3 competing Firestore queries. Instead, the first query executes, subsequent callers await its completion, and exactly one coalesced follow-up sync runs to capture all interleaved mutations.
+- **Monotonic Version Counter**:
+  - Every update increments `summary.version` monotonically.
+  - Ensures client and Firestore listeners can verify monotonic state advancement and detect stale snapshots.
+
+### 11.2 Mutation Idempotency & Integrity
+- **Deterministic Recomputation**: All financial totals, balances, category allocations, and monthly cashflows are derived deterministically from the user's transaction records with integer-paise math.
+- **Cross-Month Date Transitions**: When a transaction's date is moved from one month to another (e.g. October to November), `monthlyAggregates` accurately decrements the source month and increments the destination month without mathematical drift.
+- **Income/Expense Type Toggles**: Toggling a transaction between income and expense recalculates both `totalIncome` and `totalExpenses` without leaving phantom amounts in either bucket.
+- **Undo / Restoration**: Restoring a deleted transaction re-inserts the original ID and triggers a deterministic sync, guaranteeing that the record contributes exactly once.
+
+### 11.3 Offline Consistency & Incomplete Cache Protection
+- **Incomplete Offline Cache Guard**:
+  - In Firestore, `getDocs()` in offline mode only returns documents present in the local IndexedDB cache (e.g. 50 recent records).
+  - If a user with 5,000 transactions is offline and triggers a full recomputation, blindly summing the 50 cached documents would corrupt the user's lifetime wealth.
+  - FlowFi checks `snapshot.metadata.fromCache`. If `fromCache` is true and `snapshot.docs.length < existingSummary.transactionCount`, the recomputation is safely aborted, preserving the server summary and marking local state with `isPartial: true`.
+- **Incremental Offline Deltas (`applyOfflineAggregateDelta`)**:
+  - For offline transaction mutations, FlowFi applies mathematical deltas directly to the cached `UserFinancialSummary` in memory.
+  - Balances, monthly buckets, and category totals update immediately in the UI.
+- **Automatic Online Reconciliation**:
+  - When the browser regains connectivity (`window.addEventListener("online")`), pending sync operations trigger automatically, re-establishing server-confirmed consistency.
+  - `Dashboard` and `Analytics` display non-intrusive status pills (`Syncing...`, `Offline (Pending Sync)`) when aggregates are not yet confirmed by the server.
+
+### 11.4 Reconciliation Engine (`reconcileUserFinancialSummary`)
+- **Discrepancy Detection**: FlowFi provides an on-demand audit and repair utility that compares the stored aggregate summary against all underlying transactions in Firestore:
+  1. Detects missing summary documents.
+  2. Detects `transactionCount` mismatches.
+  3. Detects `totalIncome`, `totalExpenses`, and `balance` drift.
+  4. Detects month-by-month and category-by-category discrepancies.
+- **Automatic Repair**: If any discrepancy is detected, or when forced by the user (`forceRebuild: true`), a corrected summary is written to `/users/{userId}/aggregates/summary` with `reconciledAt` timestamp.
+- **User-Facing UI Integration**: Available in `Profile.tsx` under "Account Data & Privacy" as "Reconcile Financial Summary".
+
+### 11.5 Document Size & 1 MiB Scalability Analysis
+FlowFi audited the stored summary document against Cloud Firestore's 1 MiB (1,048,576 bytes) document size limit:
+- **Base Fields**: `userId`, `totalIncome`, `totalExpenses`, `balance`, `transactionCount`, `updatedAt`, `version` = ~100 bytes.
+- **Monthly Aggregates**: Each entry `"YYYY-MM": { "income": N, "expense": N }` consumes ~45 bytes.
+  - 10 years (120 months): ~5.4 KB.
+  - 50 years (600 months): ~27.0 KB.
+  - 100 years (1,200 months): ~54.0 KB.
+- **Category Totals**: 50 categories consume ~1.5 KB.
+- **Total Projected Size**: After 100 years of daily usage, the aggregate document reaches ~60 KB, which is **<5.8% of the 1 MiB limit**.
+- **Conclusion**: Splitting the summary into multiple sub-documents is unnecessary and would introduce distributed transaction overhead and consistency risks. The single-document model is optimal.
+
+### 11.6 Enterprise Backend Recommendations
+For enterprise multi-device deployments with high concurrent write throughput (>1 write/second per user):
+1. **Cloud Functions Event Triggers**: Deploy a Google Cloud Function (`onDocumentWritten("transactions/{txnId}")`) to maintain the aggregate document server-side, eliminating client compute overhead.
+2. **Distributed Counters**: If write rates exceed Firestore's 1 write/second per document limit, implement distributed shard counters for aggregate totals.

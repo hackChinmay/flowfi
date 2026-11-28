@@ -3,7 +3,7 @@ import { auth, db } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTransactions } from "@/contexts/TransactionContext";
 import { useNavigate } from "react-router-dom";
-import { LogOut, Moon, Sun, User, Mail, Briefcase, Wallet, Pencil, Check, X, Target, Flame, ShieldAlert, Trash2, Download } from "lucide-react";
+import { LogOut, Moon, Sun, User, Mail, Briefcase, Wallet, Pencil, Check, X, Target, Flame, ShieldAlert, Trash2, Download, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useState, useEffect, useMemo } from "react";
@@ -46,7 +46,8 @@ export default function Profile() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [deleteLoading, setDeleteLoading] = useState(false);
-  const { transactions: txns } = useTransactions();
+  const [reconcileLoading, setReconcileLoading] = useState(false);
+  const { transactions: txns, reconcileAggregates } = useTransactions();
 
   useEffect(() => {
     if (user) {
@@ -476,6 +477,41 @@ export default function Profile() {
         >
           <Download className="mr-2" size={14} aria-hidden="true" />
           Export All Transactions (CSV Backup)
+        </Button>
+        <Button
+          onClick={async () => {
+            if (!user?.uid || reconcileLoading) return;
+            try {
+              setReconcileLoading(true);
+              const res = await reconcileAggregates({ forceRebuild: true });
+              if (res.isConsistent && !res.repaired) {
+                toast({
+                  title: "Financial Data Verified",
+                  description: `All ${res.reconciledSummary.transactionCount} transactions match your stored summary.`,
+                });
+              } else {
+                toast({
+                  title: "Financial Data Reconciled",
+                  description: `Successfully repaired ${res.discrepancies.length} discrepancy(ies) across your records.`,
+                });
+              }
+            } catch (err) {
+              toast({
+                title: "Reconciliation Failed",
+                description: getErrorMessage(err),
+                variant: "destructive",
+              });
+            } finally {
+              setReconcileLoading(false);
+            }
+          }}
+          disabled={reconcileLoading}
+          variant="outline"
+          aria-label="Reconcile and verify financial summary aggregates"
+          className="w-full rounded-xl text-xs h-10 font-medium"
+        >
+          <RefreshCw className={`mr-2 ${reconcileLoading ? "animate-spin" : ""}`} size={14} aria-hidden="true" />
+          {reconcileLoading ? "Reconciling Records..." : "Reconcile Financial Summary"}
         </Button>
         <Button
           onClick={() => {
