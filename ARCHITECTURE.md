@@ -139,3 +139,46 @@ npm run build        # Production bundle build
 - **Data Portability & Backup**: Full transaction history export in RFC 4180 CSV format with formula injection protection (`'`, `=`, `+`, `-`, `@`), accessible from both History (`Transactions.tsx`) and Privacy Settings (`Profile.tsx`).
 - **Financial Planning**: Continuous budget tracking against monthly spending limits and progress tracking towards named savings goals.
 - **Analytics & Visualizations**: Reactive monthly cashflow comparison and category breakdown charts rendered via Recharts with paise-precision arithmetic.
+
+---
+
+## 9. Scalability, Firestore Pagination & Large-Dataset Architecture
+
+FlowFi employs a deliberate hybrid data architecture balancing real-time financial accuracy against bounded client memory footprint and network transfer:
+
+### 9.1 Data Retrieval Strategy
+- **Global Financial Aggregations (`TransactionContext.tsx`)**:
+  - `Dashboard.tsx` and `Analytics.tsx` require 100% mathematical accuracy across user lifetime cashflow, monthly trends, savings rate, and category distributions.
+  - To prevent partial-page financial distortions (e.g. calculating total lifetime wealth from only the latest 20 transactions), `TransactionContext` maintains real-time synchronization for personal finance datasets (<10,000 transactions).
+- **Dedicated List View (`Transactions.tsx` via `usePaginatedTransactions`)**:
+  - The transaction history page uses genuine server-side Firestore cursor-based pagination (`getPaginatedTransactions`).
+  - Retrieves bounded pages (`pageSize = 20`) ordered descending by transaction date (`orderBy("date", "desc")`).
+  - Appending additional pages advances the query using the last document snapshot cursor (`startAfter(lastDoc)`).
+  - Fetches `pageSize + 1` records behind the scenes to accurately determine `hasMore` without an unnecessary empty roundtrip.
+
+### 9.2 Cursor Lifecycle & Query Mechanics
+- **Snapshot Cursors**: Pagination utilizes Firestore `DocumentSnapshot` references rather than numerical offsets (`offset()`). In Firestore, document snapshot cursors provide $O(1)$ cursor advancement and implicitly use `__name__` (document ID) as a tie-breaker when multiple records share identical timestamps.
+- **Deduplication Guard**: When subsequent pages are merged into client state, incoming records are checked against existing IDs via `Set(prev.map(t => t.id))` ensuring zero duplicate records even if transactions are inserted during active browsing.
+- **Filter Reset**: Changing the type filter (`all` ↔ `income` ↔ `expense`) immediately resets the cursor (`lastDoc = null`), purges the previous page slice, and issues a fresh bounded query scoped to the new filter condition.
+- **Session Purge**: On logout or user account switch, all paginated records, cursor snapshots, loading states, and active request tokens are purged synchronously, preventing data leakage across user sessions.
+
+### 9.3 Firestore Index Dependencies (`firestore.indexes.json`)
+The application defines and relies upon three composite indexes in `firestore.indexes.json`:
+1. `transactions` (`userId` ASC, `date` DESC): Powers unfiltered pagination (`all`), recent transaction retrieval, and date-range queries.
+2. `transactions` (`userId` ASC, `type` ASC, `date` DESC): Powers server-paginated income and expense filtered views.
+3. `transactions` (`userId` ASC, `category` ASC, `date` DESC): Powers category-specific historical filtering.
+
+### 9.4 Client vs. Server Processing Distinction
+| Feature | Server-Side (Firestore) | Client-Side (React/Memory) |
+|---|---|---|
+| **Transaction History Paging** | Bounded query (`limit(21)`), `orderBy("date", "desc")`, `startAfter(lastDoc)` | Deduplication, date grouping (`toLocaleDateString`), local optimistic delete/edit/restore |
+| **Type Filtering** | Firestore query constraint `where("type", "==", typeFilter)` | Instant filter tab UI state toggle & cursor reset |
+| **Search Queries** | N/A (Firestore lacks arbitrary substring search) | Real-time substring filter on loaded transaction set |
+| **Dashboard Metrics** | Scoped user document query | Paise-precision totals, savings rates, financial mood, budget usage |
+| **Account Cleanup** | Iterative batch deletion loop (`where("userId", "==", uid)`, `limit(400)`) | Batch commit progress tracking and error rollback defense |
+
+### 9.5 Large Dataset Scalability Limitations & Future Recommendations
+- **Client In-Memory Aggregations**: Currently, lifetime balances and rolling monthly summaries are computed in the browser. For extreme transaction volumes (>50,000 transactions per user), downloading historical collections into browser memory increases mobile network transfer and startup latency.
+- **Recommended Backend Aggregation Strategy**:
+  1. *Firestore Distributed Counters or Cloud Functions*: Implement an atomic trigger (`onDocumentCreated`, `onDocumentDeleted`) updating pre-computed monthly and lifetime balances on `/users/{userId}/aggregates/summary`.
+  2. *Firestore Server Aggregations*: Utilize Firestore `count()` and `sum()` aggregation queries to compute totals directly on Google Cloud infrastructure without transferring underlying document payloads.

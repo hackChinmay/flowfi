@@ -1,5 +1,6 @@
 import { useAuth } from "@/contexts/AuthContext";
 import { useTransactions } from "@/contexts/TransactionContext";
+import { usePaginatedTransactions } from "@/hooks/usePaginatedTransactions";
 import type { Transaction } from "@/lib/storage";
 import { formatCurrency, CATEGORY_CSS } from "@/lib/storage";
 import {
@@ -33,7 +34,25 @@ export default function Transactions() {
   const [filter, setFilter] = useState<"all" | "income" | "expense">("all");
   const [search, setSearch] = useState("");
   const PAGE_SIZE = 20;
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  // Genuine Firestore server-side cursor pagination
+  const {
+    transactions: paginatedTxns,
+    loading: paginatedLoading,
+    loadingMore,
+    error: paginatedError,
+    hasMore,
+    loadMore,
+    refresh: refreshPaginated,
+    removeTransaction,
+    updateTransactionLocal,
+    prependTransaction,
+  } = usePaginatedTransactions({
+    pageSize: PAGE_SIZE,
+    typeFilter: filter,
+    fallbackTransactions: txns,
+  });
+
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteTxn, setConfirmDeleteTxn] = useState<Transaction | null>(null);
 
@@ -49,11 +68,6 @@ export default function Transactions() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Reset pagination when search or filter changes
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [filter, search]);
-
   // Editing state
   const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
   const [editAmount, setEditAmount] = useState("");
@@ -63,27 +77,20 @@ export default function Transactions() {
   const [editDate, setEditDate] = useState("");
   const [editLoading, setEditLoading] = useState(false);
 
-  // ✅ FILTER + PAGINATE + GROUP (OPTIMIZED)
-  const { filteredTxns, pagedTxns, grouped } = useMemo(() => {
-    let all = [...txns];
+  // ✅ FILTER + SEARCH + GROUP WITH SERVER CURSOR-PAGINATED RECORDS
+  const displayedTxns = useMemo(() => {
+    if (!search) return paginatedTxns;
+    const q = search.toLowerCase();
+    return paginatedTxns.filter(
+      (t) =>
+        t.category.toLowerCase().includes(q) ||
+        t.description?.toLowerCase().includes(q)
+    );
+  }, [paginatedTxns, search]);
 
-    if (filter !== "all") {
-      all = all.filter((t) => t.type === filter);
-    }
-
-    if (search) {
-      const q = search.toLowerCase();
-      all = all.filter(
-        (t) =>
-          t.category.toLowerCase().includes(q) ||
-          t.description?.toLowerCase().includes(q)
-      );
-    }
-
-    const paged = all.slice(0, visibleCount);
+  const grouped = useMemo(() => {
     const groupedMap: Record<string, Transaction[]> = {};
-
-    paged.forEach((t) => {
+    displayedTxns.forEach((t) => {
       const d = parseTransactionDate(t);
       const key = isNaN(d.getTime())
         ? "Other"
@@ -96,9 +103,8 @@ export default function Transactions() {
       if (!groupedMap[key]) groupedMap[key] = [];
       groupedMap[key].push(t);
     });
-
-    return { filteredTxns: all, pagedTxns: paged, grouped: groupedMap };
-  }, [txns, filter, search, visibleCount]);
+    return groupedMap;
+  }, [displayedTxns]);
 
   // ✅ DELETE CONFIRMED WITH GUARD & UNDO RECOVERY ACTION
   const handleDeleteConfirmed = useCallback(async () => {
@@ -107,6 +113,7 @@ export default function Transactions() {
     try {
       setDeletingId(confirmDeleteTxn.id);
       await deleteTransaction(confirmDeleteTxn.id);
+      removeTransaction(confirmDeleteTxn.id);
       setConfirmDeleteTxn(null);
 
       toast({
@@ -118,6 +125,7 @@ export default function Transactions() {
             onClick={async () => {
               try {
                 await addTransaction(deletedRecord, user?.uid);
+                prependTransaction(deletedRecord);
                 toast({ title: "Restored", description: "Transaction restored successfully" });
               } catch (err) {
                 toast({ title: "Restore Failed", description: getErrorMessage(err), variant: "destructive" });
@@ -133,7 +141,7 @@ export default function Transactions() {
     } finally {
       setDeletingId(null);
     }
-  }, [confirmDeleteTxn, deletingId, deleteTransaction, toast, user?.uid]);
+  }, [confirmDeleteTxn, deletingId, deleteTransaction, removeTransaction, prependTransaction, toast, user?.uid]);
 
   // ✅ EDIT TRANSACTION IN FIRESTORE WITH RESILIENT ERROR HANDLING
   const handleStartEdit = useCallback((txn: Transaction) => {
@@ -163,15 +171,18 @@ export default function Transactions() {
       }
     }
 
+    const updates = {
+      amount: safeAmount,
+      type: editType,
+      category: editCategory,
+      description: editDescription.trim(),
+      date: isoDate,
+    };
+
     try {
       setEditLoading(true);
-      await updateTransaction(editingTxn.id, {
-        amount: safeAmount,
-        type: editType,
-        category: editCategory,
-        description: editDescription.trim(),
-        date: isoDate,
-      });
+      await updateTransaction(editingTxn.id, updates);
+      updateTransactionLocal(editingTxn.id, updates);
       setEditingTxn(null);
       toast({ title: "Updated 🎉", description: "Transaction updated successfully" });
     } catch (err) {
@@ -180,11 +191,13 @@ export default function Transactions() {
     } finally {
       setEditLoading(false);
     }
-  }, [editingTxn, editLoading, editAmount, editType, editCategory, editDescription, editDate, updateTransaction, toast]);
+  }, [editingTxn, editLoading, editAmount, editType, editCategory, editDescription, editDate, updateTransaction, updateTransactionLocal, toast]);
 
   // ✅ EXPORT CSV WITH RFC 4180 COMPLIANCE AND FORMULA DEFENSE
   const handleExportCSV = useCallback(() => {
-    if (filteredTxns.length === 0) {
+    // Export full dataset if unfiltered and available from context, otherwise exported displayed items
+    const exportList = txns.length > 0 && filter === "all" && !search ? txns : displayedTxns;
+    if (exportList.length === 0) {
       toast({
         title: "Nothing to export",
         description: "No transactions match your current filter.",
@@ -192,22 +205,17 @@ export default function Transactions() {
       return;
     }
 
-    const isAll = filteredTxns.length === txns.length;
+    const isAll = filter === "all" && !search;
     const filenamePrefix = isAll ? "flowfi-transactions-all" : "flowfi-transactions-filtered";
-    const ok = downloadTransactionsCSV(filteredTxns, filenamePrefix);
+    const ok = downloadTransactionsCSV(exportList, filenamePrefix);
 
     if (ok) {
       toast({
         title: "Exported!",
-        description: `${filteredTxns.length} transactions saved as RFC 4180 CSV`,
+        description: `${exportList.length} transactions saved as RFC 4180 CSV`,
       });
     }
-  }, [filteredTxns, txns.length, toast]);
-
-  const totalFiltered = calculateBalance(
-    calculateTotalIncome(filteredTxns),
-    calculateTotalExpenses(filteredTxns)
-  );
+  }, [txns, displayedTxns, filter, search, toast]);
 
   return (
     <div className="pb-24 px-4 pt-6 max-w-md mx-auto space-y-4">
@@ -215,7 +223,7 @@ export default function Transactions() {
         <h1 className="text-xl font-bold">Transactions</h1>
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-full font-medium" aria-live="polite">
-            {filteredTxns.length} items
+            {displayedTxns.length} items{hasMore ? "+" : ""}
           </span>
           <Button
             variant="outline"
@@ -231,7 +239,7 @@ export default function Transactions() {
       </div>
 
       {/* Database Error Banner with Retry */}
-      <ErrorRetryBanner error={txnsError} onRetry={refresh} />
+      <ErrorRetryBanner error={paginatedError || txnsError} onRetry={refreshPaginated} />
 
       {/* Search Bar */}
       <div className="relative">
@@ -269,19 +277,34 @@ export default function Transactions() {
         ))}
       </div>
 
-      {/* Transaction List or Empty State */}
-      {filteredTxns.length === 0 ? (
+      {/* Loading Skeleton */}
+      {paginatedLoading && paginatedTxns.length === 0 ? (
+        <div role="status" aria-label="Loading transactions" className="space-y-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="glass-card rounded-xl p-3 flex items-center justify-between animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-muted" />
+                <div className="space-y-1.5">
+                  <div className="h-4 w-24 bg-muted rounded" />
+                  <div className="h-3 w-16 bg-muted rounded" />
+                </div>
+              </div>
+              <div className="h-4 w-16 bg-muted rounded" />
+            </div>
+          ))}
+        </div>
+      ) : displayedTxns.length === 0 ? (
         <div className="glass-card rounded-2xl p-8 text-center space-y-3">
-          <p className="text-3xl" aria-hidden="true">{txns.length === 0 ? "💸" : "🔍"}</p>
+          <p className="text-3xl" aria-hidden="true">{paginatedTxns.length === 0 && !search && filter === "all" ? "💸" : "🔍"}</p>
           <h2 className="text-sm font-semibold">
-            {txns.length === 0 ? "No transactions recorded yet" : "No matching transactions found"}
+            {paginatedTxns.length === 0 && !search && filter === "all" ? "No transactions recorded yet" : "No matching transactions found"}
           </h2>
           <p className="text-xs text-muted-foreground">
-            {txns.length === 0
+            {paginatedTxns.length === 0 && !search && filter === "all"
               ? "Start tracking your expenses and income to see your transaction history."
               : "Try adjusting your search terms or filters."}
           </p>
-          {txns.length === 0 ? (
+          {paginatedTxns.length === 0 && !search && filter === "all" ? (
             <Button
               onClick={() => navigate("/add")}
               className="rounded-xl gradient-primary text-primary-foreground text-xs mt-2"
@@ -377,15 +400,17 @@ export default function Transactions() {
             </section>
           ))}
 
-          {visibleCount < filteredTxns.length && (
+          {/* Genuine Firestore Server-Side Cursor Pagination Load More */}
+          {hasMore && (
             <div className="pt-2 text-center">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                disabled={loadingMore}
+                onClick={loadMore}
                 className="w-full rounded-xl py-2 text-xs font-semibold text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary"
               >
-                Load More Transactions ({filteredTxns.length - visibleCount} remaining)
+                {loadingMore ? "Loading More Transactions..." : "Load More Transactions"}
               </Button>
             </div>
           )}

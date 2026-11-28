@@ -17,12 +17,14 @@ import { auth, db } from "./firebase";
 import { roundCurrency } from "./financial";
 
 export type {
+  Transaction,
   TransactionInput,
   TransactionUpdates,
   TransactionRecord
 } from "@/types/transaction";
 
 import type {
+  Transaction,
   TransactionInput,
   TransactionUpdates,
   TransactionRecord
@@ -35,6 +37,37 @@ export {
   CATEGORY_COLORS,
   CATEGORY_BG
 } from "./categories";
+
+/**
+ * Standardized mapper from raw Firestore transaction document data to typed Transaction.
+ * Normalizes dates, timestamps, amounts, categories, and descriptions consistently.
+ */
+export function mapDocToTransaction(id: string, data: Record<string, unknown>): Transaction {
+  const rawDate = data.date || data.createdAt;
+  let dateStr = new Date().toISOString();
+
+  if (rawDate && typeof rawDate === "object" && "seconds" in (rawDate as Record<string, unknown>)) {
+    dateStr = new Date((rawDate as { seconds: number }).seconds * 1000).toISOString();
+  } else if (typeof rawDate === "string") {
+    dateStr = rawDate;
+  }
+
+  return {
+    id,
+    userId: String(data.userId || ""),
+    type: (data.type === "income" ? "income" : "expense") as "income" | "expense",
+    amount: Number(data.amount || 0),
+    category: String(data.category || "Other"),
+    description: String(data.description || ""),
+    date: dateStr,
+  };
+}
+
+export interface PaginatedTransactionsResult {
+  transactions: Transaction[];
+  lastDoc: DocumentSnapshot | null;
+  hasMore: boolean;
+}
 
 // Add transaction with enforced authenticated user ownership, monetary rounding, and idempotent creation
 export const addTransaction = async (data: TransactionInput, expectedUid?: string): Promise<string> => {
@@ -126,7 +159,7 @@ export const getTransactions = async (userId: string) => {
 };
 
 // Optimized query: Fetch recent transactions scoped to user with limit
-export const getRecentTransactions = async (userId: string, count: number = 5) => {
+export const getRecentTransactions = async (userId: string, count: number = 5): Promise<Transaction[]> => {
   const currentUid = auth.currentUser?.uid;
   if (!currentUid || currentUid !== userId) {
     throw new Error("Unauthorized: Cannot access another user's transactions");
@@ -139,26 +172,27 @@ export const getRecentTransactions = async (userId: string, count: number = 5) =
       limit(count)
     );
     const snapshot = await getDocs(q);
-    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    return snapshot.docs.map(doc => mapDocToTransaction(doc.id, doc.data()));
   } catch (err: unknown) {
     // Graceful fallback if composite index is still building
     const errMsg = (err as Error)?.message || String(err);
     console.warn("Falling back to client-filtered recent transactions:", errMsg);
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
-    const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as TransactionRecord));
-    docs.sort((a, b) => new Date((b.date as string) || 0).getTime() - new Date((a.date as string) || 0).getTime());
+    const docs = snapshot.docs.map(doc => mapDocToTransaction(doc.id, doc.data()));
+    docs.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
     return docs.slice(0, count);
   }
 };
 
-// Optimized query: Server-side pagination with limit and startAfter
+// Optimized query: Server-side pagination with limit and startAfter cursor
 export const getPaginatedTransactions = async (
   userId: string,
   pageSize: number = 20,
-  lastDoc?: DocumentSnapshot,
-  typeFilter?: "income" | "expense"
-) => {
+  lastDoc?: DocumentSnapshot | null,
+  typeFilter?: "income" | "expense",
+  categoryFilter?: string
+): Promise<PaginatedTransactionsResult> => {
   const currentUid = auth.currentUser?.uid;
   if (!currentUid || currentUid !== userId) {
     throw new Error("Unauthorized: Cannot access another user's transactions");
@@ -170,33 +204,54 @@ export const getPaginatedTransactions = async (
     if (typeFilter) {
       constraints.push(where("type", "==", typeFilter));
     }
+    if (categoryFilter) {
+      constraints.push(where("category", "==", categoryFilter));
+    }
     constraints.push(orderBy("date", "desc"));
     if (lastDoc) {
       constraints.push(startAfter(lastDoc));
     }
-    constraints.push(limit(pageSize));
+    // Fetch pageSize + 1 to reliably determine hasMore without an extra empty roundtrip
+    constraints.push(limit(pageSize + 1));
 
     const q = query(collection(db, "transactions"), ...constraints);
     const snapshot = await getDocs(q);
+    const hasMore = snapshot.docs.length > pageSize;
+    const pageDocs = hasMore ? snapshot.docs.slice(0, pageSize) : snapshot.docs;
+    const mapped = pageDocs.map(doc => mapDocToTransaction(doc.id, doc.data()));
+
     return {
-      transactions: snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })),
-      lastDoc: snapshot.docs[snapshot.docs.length - 1] || null,
-      hasMore: snapshot.docs.length === pageSize
+      transactions: mapped,
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
     };
   } catch (err: unknown) {
     const errMsg = (err as Error)?.message || String(err);
     console.warn("Falling back to client-filtered paginated transactions:", errMsg);
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
-    let docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as TransactionRecord));
+    let docs = snapshot.docs.map(doc => mapDocToTransaction(doc.id, doc.data()));
     if (typeFilter) {
       docs = docs.filter((d) => d.type === typeFilter);
     }
-    docs.sort((a, b) => new Date((b.date as string) || 0).getTime() - new Date((a.date as string) || 0).getTime());
+    if (categoryFilter) {
+      docs = docs.filter((d) => d.category === categoryFilter);
+    }
+    docs.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    let startIndex = 0;
+    if (lastDoc) {
+      const idx = docs.findIndex(d => d.id === lastDoc.id);
+      if (idx !== -1) {
+        startIndex = idx + 1;
+      }
+    }
+    const pageItems = docs.slice(startIndex, startIndex + pageSize);
+    const lastItem = pageItems[pageItems.length - 1];
+    const newLastDoc = lastItem ? snapshot.docs.find(d => d.id === lastItem.id) || null : null;
     return {
-      transactions: docs.slice(0, pageSize),
-      lastDoc: null,
-      hasMore: docs.length > pageSize
+      transactions: pageItems,
+      lastDoc: newLastDoc,
+      hasMore: startIndex + pageSize < docs.length
     };
   }
 };
@@ -206,7 +261,7 @@ export const getTransactionsByDateRange = async (
   userId: string,
   startDate: string,
   endDate: string
-) => {
+): Promise<Transaction[]> => {
   const currentUid = auth.currentUser?.uid;
   if (!currentUid || currentUid !== userId) {
     throw new Error("Unauthorized: Cannot access another user's transactions");
@@ -220,17 +275,17 @@ export const getTransactionsByDateRange = async (
       orderBy("date", "desc")
     );
     const snapshot = await getDocs(q);
-    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    return snapshot.docs.map(doc => mapDocToTransaction(doc.id, doc.data()));
   } catch (err: unknown) {
     const errMsg = (err as Error)?.message || String(err);
     console.warn("Falling back to client-filtered date range:", errMsg);
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
-    const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as TransactionRecord));
+    const docs = snapshot.docs.map(doc => mapDocToTransaction(doc.id, doc.data()));
     const startMs = new Date(startDate).getTime();
     const endMs = new Date(endDate).getTime();
     return docs.filter((d) => {
-      const t = new Date((d.date as string) || 0).getTime();
+      const t = new Date(d.date || 0).getTime();
       return t >= startMs && t <= endMs;
     });
   }
