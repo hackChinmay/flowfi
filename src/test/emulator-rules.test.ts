@@ -349,4 +349,35 @@ describe("Firestore Security Rules Emulator Real Authorization Tests", () => {
       })
     );
   });
+
+  // 21. User can create and read their own aggregate summary
+  it("Case 21: User A can write and read their own aggregate summary (/users/{userA}/aggregates/summary)", async () => {
+    const userADb = testEnv.authenticatedContext("user_A", { email: "user_a@flowfi.com" }).firestore();
+    const summaryRef = doc(userADb, "users", "user_A", "aggregates", "summary");
+    await assertSucceeds(
+      setDoc(summaryRef, {
+        userId: "user_A",
+        totalIncome: 50000,
+        totalExpenses: 20000,
+        balance: 30000,
+        transactionCount: 15,
+        updatedAt: "2026-11-28T12:00:00.000Z",
+      })
+    );
+    await assertSucceeds(getDoc(summaryRef));
+  });
+
+  // 22. User B cannot read or write User A's aggregate summary
+  it("Case 22: User B cannot read or write User A's aggregate summary (/users/{userA}/aggregates/summary)", async () => {
+    const userBDb = testEnv.authenticatedContext("user_B", { email: "user_b@flowfi.com" }).firestore();
+    const targetSummaryRef = doc(userBDb, "users", "user_A", "aggregates", "summary");
+    await assertFails(getDoc(targetSummaryRef));
+    await assertFails(
+      setDoc(targetSummaryRef, {
+        userId: "user_A",
+        totalIncome: 99999,
+        balance: 99999,
+      })
+    );
+  });
 });

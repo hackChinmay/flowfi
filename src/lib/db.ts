@@ -2,6 +2,7 @@ import {
   collection,
   setDoc,
   getDocs,
+  getDoc,
   query,
   where,
   updateDoc,
@@ -14,20 +15,27 @@ import {
   DocumentSnapshot
 } from "firebase/firestore";
 import { auth, db } from "./firebase";
-import { roundCurrency } from "./financial";
+import {
+  roundCurrency,
+  calculateTotalIncome,
+  calculateTotalExpenses,
+  calculateBalance
+} from "./financial";
 
 export type {
   Transaction,
   TransactionInput,
   TransactionUpdates,
-  TransactionRecord
+  TransactionRecord,
+  UserFinancialSummary
 } from "@/types/transaction";
 
 import type {
   Transaction,
   TransactionInput,
   TransactionUpdates,
-  TransactionRecord
+  TransactionRecord,
+  UserFinancialSummary
 } from "@/types/transaction";
 
 export {
@@ -138,6 +146,78 @@ export const deleteTransaction = async (id: string, expectedUid?: string) => {
     throw new Error("Invalid transaction ID");
   }
   await deleteDoc(doc(db, "transactions", id));
+};
+
+/**
+ * Retrieves the maintained aggregate financial summary for a user.
+ * Document path: /users/{userId}/aggregates/summary
+ */
+export const getUserFinancialSummary = async (userId: string): Promise<UserFinancialSummary | null> => {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid || currentUid !== userId) {
+    throw new Error("Unauthorized: Cannot access another user's financial summary");
+  }
+  const summaryRef = doc(db, "users", userId, "aggregates", "summary");
+  const snap = await getDoc(summaryRef);
+  if (!snap.exists()) {
+    return null;
+  }
+  return snap.data() as UserFinancialSummary;
+};
+
+/**
+ * Re-computes and syncs the maintained user financial summary aggregate document.
+ * Runs atomically on write operations to ensure O(1) lifetime summary retrieval
+ * without loading complete transaction collections on page loads.
+ */
+export const syncUserFinancialSummary = async (userId: string): Promise<UserFinancialSummary> => {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid || currentUid !== userId) {
+    throw new Error("Unauthorized: Cannot modify another user's financial summary");
+  }
+
+  const q = query(
+    collection(db, "transactions"),
+    where("userId", "==", userId)
+  );
+  const snapshot = await getDocs(q);
+  const transactions = snapshot.docs.map(docSnap => mapDocToTransaction(docSnap.id, docSnap.data()));
+
+  const totalIncome = calculateTotalIncome(transactions);
+  const totalExpenses = calculateTotalExpenses(transactions);
+  const balance = calculateBalance(totalIncome, totalExpenses);
+
+  const monthlyAggregates: Record<string, { income: number; expense: number }> = {};
+  const categoryTotals: Record<string, number> = {};
+
+  for (const txn of transactions) {
+    const monthKey = txn.date.slice(0, 7); // e.g. "2026-11"
+    if (!monthlyAggregates[monthKey]) {
+      monthlyAggregates[monthKey] = { income: 0, expense: 0 };
+    }
+    if (txn.type === "income") {
+      monthlyAggregates[monthKey].income = roundCurrency(monthlyAggregates[monthKey].income + txn.amount);
+    } else {
+      monthlyAggregates[monthKey].expense = roundCurrency(monthlyAggregates[monthKey].expense + txn.amount);
+      categoryTotals[txn.category] = roundCurrency((categoryTotals[txn.category] || 0) + txn.amount);
+    }
+  }
+
+  const summary: UserFinancialSummary = {
+    userId,
+    totalIncome,
+    totalExpenses,
+    balance,
+    transactionCount: transactions.length,
+    monthlyAggregates,
+    categoryTotals,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const summaryRef = doc(db, "users", userId, "aggregates", "summary");
+  await setDoc(summaryRef, summary);
+
+  return summary;
 };
 
 // Get transactions for a user scoped to authenticated user

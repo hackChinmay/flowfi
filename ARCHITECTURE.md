@@ -182,3 +182,87 @@ The application defines and relies upon three composite indexes in `firestore.in
 - **Recommended Backend Aggregation Strategy**:
   1. *Firestore Distributed Counters or Cloud Functions*: Implement an atomic trigger (`onDocumentCreated`, `onDocumentDeleted`) updating pre-computed monthly and lifetime balances on `/users/{userId}/aggregates/summary`.
   2. *Firestore Server Aggregations*: Utilize Firestore `count()` and `sum()` aggregation queries to compute totals directly on Google Cloud infrastructure without transferring underlying document payloads.
+
+---
+
+## 10. Bounded Real-Time Synchronization & Maintained Aggregate Architecture (Correction 15)
+
+### 10.1 Architecture Overview
+To solve the unbounded memory and bandwidth scaling bottleneck identified in Correction 14, FlowFi decouples real-time recency from lifetime financial aggregation:
+
+```mermaid
+flowchart TD
+    subgraph Client Application
+        TC[TransactionContext]
+        D[Dashboard.tsx]
+        A[Analytics.tsx]
+        T[Transactions.tsx]
+        P[Profile.tsx]
+    end
+
+    subgraph Cloud Firestore
+        BQuery[transactions query<br/>where userId == uid<br/>orderBy date desc, limit 50]
+        CursorQuery[transactions query<br/>startAfter lastDoc, limit 20]
+        AggDoc[users/uid/aggregates/summary<br/>Maintained Aggregate Document]
+        FullFetch[transactions full query<br/>On-Demand CSV Export]
+    end
+
+    TC -- onSnapshot (Bounded) --> BQuery
+    TC -- onSnapshot (O1 Transfer) --> AggDoc
+    T -- Paginated Cursor --> CursorQuery
+    P -- One-time On-Demand --> FullFetch
+
+    TC -->|recent transactions| D
+    TC -->|lifetime & monthly aggregates| D
+    TC -->|lifetime & monthly aggregates| A
+```
+
+### 10.2 Bounded Real-Time Retrieval
+- **50-Item Recency Limit**: `TransactionContext` replaces the previous unbounded collection listener with a bounded query:
+  ```typescript
+  query(
+    collection(db, "transactions"),
+    where("userId", "==", activeUid),
+    orderBy("date", "desc"),
+    limit(50)
+  )
+  ```
+  For an account with 5,000 transactions, initial document transfer drops from 5,000 documents down to 51 (99% reduction in bandwidth and memory consumption).
+- **Sub-Collection Cursor Separation**: Deep historical browsing is fully delegated to `usePaginatedTransactions` on the Transactions page, using snapshot cursors (`startAfter(lastDoc)`).
+- **On-Demand Export Fetch**: Backup exports in `Profile.tsx` issue a one-time bounded request (`getTransactions(user.uid)`) only when the user explicitly triggers a CSV download, keeping the long-lived application listener strictly bounded.
+
+### 10.3 Maintained User Aggregate Document (`/users/{userId}/aggregates/summary`)
+- **Schema & Data Model**:
+  ```typescript
+  export interface UserFinancialSummary {
+    totalIncome: number;      // Lifetime income in integer paise
+    totalExpenses: number;    // Lifetime expenses in integer paise
+    balance: number;          // totalIncome - totalExpenses
+    transactionCount: number; // Total number of transactions
+    monthlyAggregates: Record<string, { income: number; expenses: number; net: number }>; // Keyed by YYYY-MM
+    categoryTotals: Record<string, number>; // Keyed by category name in integer paise
+    updatedAt: string;        // ISO timestamp
+  }
+  ```
+- **Lifecycle & Synchronization**:
+  - `TransactionContext` maintains an active `onSnapshot` listener on `/users/{userId}/aggregates/summary`.
+  - If the document does not exist (new user or legacy account prior to Correction 15), a lazy initialization triggers `syncUserFinancialSummary(userId)`.
+  - When mutations occur (`addTransaction`, `updateTransaction`, `deleteTransaction`, `restoreTransaction`), `syncUserFinancialSummary` recalculates and updates the aggregate document.
+  - On account deletion (`deleteAccount`), the aggregate document is purged along with user profile and transaction collections.
+- **Financial Precision**:
+  - All aggregation logic in `src/lib/db.ts` uses FlowFi's integer-paise math (`src/lib/financial.ts`) to eliminate floating-point drift.
+  - Signed negative deficit rates and rolling 6-month metrics are accurately computed across the user's entire transaction history without downloading individual historical transaction documents.
+
+### 10.4 Offline Reliability & Zero-Balance Prevention
+- **IndexedDB Persistence**: Both the bounded transaction query and the aggregate document snapshot benefit from Firestore offline persistence.
+- **Graceful Fallback**: If network fails before an initial aggregate document sync completes, `Dashboard.tsx` and `Analytics.tsx` fall back gracefully to deriving statistics from available recent transactions, preventing misleading zero-balance displays.
+
+### 10.5 Security & Isolation Rules
+- Stored as a subcollection under `/users/{userId}/aggregates/summary`.
+- Inherits the user ownership isolation rule in `firestore.rules`:
+  ```firestore
+  match /{subcollection}/{docId=**} {
+    allow read, write: if isOwner(userId);
+  }
+  ```
+- Cross-account access is strictly forbidden by Firestore rules and verified via real Firebase Emulator integration tests (`Cases 21 & 22` in `emulator-rules.test.ts`).

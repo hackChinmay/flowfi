@@ -39,3 +39,18 @@ export interface TransactionRecord {
   createdAt?: unknown;
   [key: string]: unknown;
 }
+
+/**
+ * Maintained Aggregate Summary Document Contract
+ * Stored at /users/{userId}/aggregates/summary
+ */
+export interface UserFinancialSummary {
+  userId: string;
+  totalIncome: number;
+  totalExpenses: number;
+  balance: number;
+  transactionCount: number;
+  monthlyAggregates: Record<string, { income: number; expense: number }>;
+  categoryTotals: Record<string, number>;
+  updatedAt: string;
+}

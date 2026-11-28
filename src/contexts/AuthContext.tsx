@@ -363,6 +363,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Optional collection if not present
       }
 
+      // 2.5 Delete user aggregate summary document if present
+      try {
+        await deleteDoc(doc(db, "users", uid, "aggregates", "summary"));
+      } catch {
+        // Ignored if summary document was not yet created
+      }
+
       // 3. Delete user profile document
       try {
         await deleteDoc(doc(db, "users", uid));

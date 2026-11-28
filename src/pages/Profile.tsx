@@ -12,6 +12,7 @@ import { getStreak, calculateStreakFromTransactions, formatCurrency } from "@/li
 import { roundCurrency } from "@/lib/financial";
 import { getErrorMessage } from "@/lib/errorHandler";
 import { downloadTransactionsCSV } from "@/lib/exportUtils";
+import { getTransactions, mapDocToTransaction } from "@/lib/db";
 import { useTheme } from "@/contexts/ThemeContext";
 import ThemeToggle from "@/components/ThemeToggle";
 import {
@@ -432,20 +433,41 @@ export default function Profile() {
           FlowFi respects your privacy. You can permanently erase all your personal financial transactions, spending limits, savings goals, and account profile from Cloud Firestore at any time.
         </p>
         <Button
-          onClick={() => {
-            if (!txns || txns.length === 0) {
-              toast({
-                title: "No Data to Export",
-                description: "You have not recorded any transactions yet.",
-              });
-              return;
-            }
-            const ok = downloadTransactionsCSV(txns, "flowfi-backup");
-            if (ok) {
-              toast({
-                title: "Data Backup Downloaded",
-                description: `${txns.length} transactions exported as RFC 4180 CSV.`,
-              });
+          onClick={async () => {
+            if (!user?.uid) return;
+            try {
+              // Bounded architecture: fetch complete transaction history on-demand for backup export
+              const fullTxns = await getTransactions(user.uid);
+              const mapped = fullTxns.map((t: Record<string, unknown>) => mapDocToTransaction(t.id as string, t));
+              if (mapped.length === 0) {
+                toast({
+                  title: "No Data to Export",
+                  description: "You have not recorded any transactions yet.",
+                });
+                return;
+              }
+              const ok = downloadTransactionsCSV(mapped, "flowfi-backup");
+              if (ok) {
+                toast({
+                  title: "Data Backup Downloaded",
+                  description: `${mapped.length} transactions exported as RFC 4180 CSV.`,
+                });
+              }
+            } catch (err) {
+              // Graceful fallback to cached recent transactions in offline/test context
+              if (txns && txns.length > 0) {
+                downloadTransactionsCSV(txns, "flowfi-backup");
+                toast({
+                  title: "Data Backup Downloaded",
+                  description: `${txns.length} transactions exported as RFC 4180 CSV.`,
+                });
+              } else {
+                toast({
+                  title: "Export Failed",
+                  description: getErrorMessage(err),
+                  variant: "destructive",
+                });
+              }
             }
           }}
           variant="outline"

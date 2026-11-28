@@ -22,7 +22,7 @@ import ErrorRetryBanner from "@/components/ErrorRetryBanner";
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { transactions: txns, error: txnsError, refresh } = useTransactions();
+  const { transactions: txns, summary, error: txnsError, refresh } = useTransactions();
   const navigate = useNavigate();
 
   const [tipPage, setTipPage] = useState(0);
@@ -31,14 +31,15 @@ export default function Dashboard() {
   const { income, expenses, balance, currentMonthExpenses, spendingLimit, recentTxns, moodData, weeklyData, categoryBreakdown, streak, savingsProgress, savingTips } = useMemo(() => {
     if (!user) return { income: 0, expenses: 0, balance: 0, currentMonthExpenses: 0, spendingLimit: 0, recentTxns: [], moodData: { emoji: "neutral", label: "Neutral" }, weeklyData: { spent: 0, saved: 0 }, categoryBreakdown: [], streak: 0, savingsProgress: 0, savingTips: [] };
 
-    // Standardized integer-paise calculations
-    const inc = calculateTotalIncome(txns);
-    const exp = calculateTotalExpenses(txns);
-    const bal = calculateBalance(inc, exp);
+    // Standardized integer-paise calculations leveraging maintained aggregate when available
+    const inc = summary?.totalIncome ?? calculateTotalIncome(txns);
+    const exp = summary?.totalExpenses ?? calculateTotalExpenses(txns);
+    const bal = summary ? summary.balance : calculateBalance(inc, exp);
     const ratio = calculateExpenseRatio(inc, exp);
 
     // Current month actual spending evaluated against monthly spending limit
-    const currentMonthExp = calculateCurrentMonthSpending(txns);
+    const currentMonthKey = new Date().toISOString().slice(0, 7);
+    const currentMonthExp = summary?.monthlyAggregates?.[currentMonthKey]?.expense ?? calculateCurrentMonthSpending(txns);
     const limitAmount = Number(user.spendingLimit || 0);
     const limitExceeded = limitAmount > 0 && currentMonthExp >= limitAmount;
 
@@ -51,7 +52,18 @@ export default function Dashboard() {
     const weekEarned = calculateTotalIncome(weekTxns);
 
     // Category breakdown
-    const categoryBreakdown = calculateCategoryBreakdown(txns, exp).slice(0, 5);
+    let categoryBreakdown = calculateCategoryBreakdown(txns, exp).slice(0, 5);
+    if ((!categoryBreakdown || categoryBreakdown.length === 0) && summary?.categoryTotals) {
+      const totalExp = exp;
+      categoryBreakdown = Object.entries(summary.categoryTotals)
+        .map(([name, amount]) => ({
+          name,
+          amount,
+          percentage: totalExp > 0 ? (amount / totalExp) * 100 : 0,
+        }))
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 5);
+    }
 
     const streak = Math.max(calculateStreakFromTransactions(txns), getStreak(user.uid));
     const savingsGoal = Number(user.savingsGoal || 0);
@@ -84,7 +96,7 @@ export default function Dashboard() {
       savingsProgress,
       savingTips,
     };
-  }, [user, txns]);
+  }, [user, txns, summary]);
 
   if (!user) {
     return (

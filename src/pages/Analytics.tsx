@@ -33,10 +33,10 @@ type TabType = "monthly" | "categories";
 export default function Analytics() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const { transactions: txns, error: txnsError, refresh } = useTransactions();
+  const { transactions: txns, summary, error: txnsError, refresh } = useTransactions();
   const [tab, setTab] = useState<TabType>("monthly");
 
-  // 🧠 CALCULATIONS WITH FINANCIAL INTEGRITY
+  // 🧠 CALCULATIONS WITH FINANCIAL INTEGRITY & BOUNDED DATA SCALING
   const {
     monthlyData,
     categoryData,
@@ -44,21 +44,39 @@ export default function Analytics() {
     totalExpenses,
     savingsRate
   } = useMemo(() => {
-    if (!txns.length) {
-      return {
-        monthlyData: [],
-        categoryData: [],
-        totalIncome: 0,
-        totalExpenses: 0,
-        savingsRate: 0
-      };
+    const totalIncome = summary?.totalIncome ?? (txns.length ? calculateTotalIncome(txns) : 0);
+    const totalExpenses = summary?.totalExpenses ?? (txns.length ? calculateTotalExpenses(txns) : 0);
+    const savingsRate = calculateSavingsRate(totalIncome, totalExpenses);
+
+    // Build rolling 6-month data from maintained aggregate when available, falling back to recent txns
+    let monthlyData = calculateMonthlySummary(txns, 6);
+    if (summary?.monthlyAggregates && Object.keys(summary.monthlyAggregates).length > 0) {
+      const months: { month: string; income: number; expense: number }[] = [];
+      const now = new Date();
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const key = d.toISOString().slice(0, 7);
+        const name = d.toLocaleDateString("en-IN", { month: "short" });
+        const agg = summary.monthlyAggregates[key] || { income: 0, expense: 0 };
+        months.push({
+          month: name,
+          income: agg.income,
+          expense: agg.expense,
+        });
+      }
+      monthlyData = months;
     }
 
-    const totalIncome = calculateTotalIncome(txns);
-    const totalExpenses = calculateTotalExpenses(txns);
-    const savingsRate = calculateSavingsRate(totalIncome, totalExpenses);
-    const monthlyData = calculateMonthlySummary(txns, 6);
-    const categoryData = calculateCategoryBreakdown(txns, totalExpenses);
+    let categoryData = calculateCategoryBreakdown(txns, totalExpenses);
+    if (summary?.categoryTotals && Object.keys(summary.categoryTotals).length > 0 && totalExpenses > 0) {
+      categoryData = Object.entries(summary.categoryTotals)
+        .map(([name, amount]) => ({
+          name,
+          amount,
+          percentage: (amount / totalExpenses) * 100,
+        }))
+        .sort((a, b) => b.amount - a.amount);
+    }
 
     return {
       monthlyData,
@@ -67,7 +85,7 @@ export default function Analytics() {
       totalExpenses,
       savingsRate
     };
-  }, [txns]);
+  }, [txns, summary]);
 
   if (!user) return null;
 
