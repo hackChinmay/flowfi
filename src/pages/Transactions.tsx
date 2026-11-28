@@ -22,6 +22,7 @@ import { ToastAction } from "@/components/ui/toast";
 import ThemeToggle from "@/components/ThemeToggle";
 import ErrorRetryBanner from "@/components/ErrorRetryBanner";
 import { validateTransactionAmount } from "@/lib/validation";
+import { getCategoryIcon, EXPENSE_CATEGORIES, INCOME_CATEGORIES } from "@/lib/categories";
 
 export default function Transactions() {
   const { user } = useAuth();
@@ -59,6 +60,7 @@ export default function Transactions() {
   const [editCategory, setEditCategory] = useState("Food");
   const [editType, setEditType] = useState<"income" | "expense">("expense");
   const [editDescription, setEditDescription] = useState("");
+  const [editDate, setEditDate] = useState("");
   const [editLoading, setEditLoading] = useState(false);
 
   // ✅ FILTER + PAGINATE + GROUP (OPTIMIZED)
@@ -140,6 +142,8 @@ export default function Transactions() {
     setEditCategory(txn.category || "Food");
     setEditType((txn.type as "income" | "expense") || "expense");
     setEditDescription(txn.description || "");
+    const d = parseTransactionDate(txn);
+    setEditDate(!isNaN(d.getTime()) ? d.toISOString().split("T")[0] : new Date().toISOString().split("T")[0]);
   }, []);
 
   const handleSaveEdit = useCallback(async () => {
@@ -151,6 +155,14 @@ export default function Transactions() {
     }
     const safeAmount = validation.sanitizedAmount;
 
+    let isoDate = editingTxn.date;
+    if (editDate) {
+      const parsed = new Date(editDate);
+      if (!isNaN(parsed.getTime())) {
+        isoDate = parsed.toISOString();
+      }
+    }
+
     try {
       setEditLoading(true);
       await updateTransaction(editingTxn.id, {
@@ -158,6 +170,7 @@ export default function Transactions() {
         type: editType,
         category: editCategory,
         description: editDescription.trim(),
+        date: isoDate,
       });
       setEditingTxn(null);
       toast({ title: "Updated 🎉", description: "Transaction updated successfully" });
@@ -167,7 +180,7 @@ export default function Transactions() {
     } finally {
       setEditLoading(false);
     }
-  }, [editingTxn, editLoading, editAmount, editType, editCategory, editDescription, updateTransaction, toast]);
+  }, [editingTxn, editLoading, editAmount, editType, editCategory, editDescription, editDate, updateTransaction, toast]);
 
   // ✅ EXPORT CSV WITH RFC 4180 COMPLIANCE AND FORMULA DEFENSE
   const handleExportCSV = useCallback(() => {
@@ -190,22 +203,6 @@ export default function Transactions() {
       });
     }
   }, [filteredTxns, txns.length, toast]);
-
-  const categoryEmojis: Record<string, string> = {
-    Food: "🍕",
-    Transport: "🚗",
-    Shopping: "🛍️",
-    Entertainment: "🎬",
-    Bills: "📄",
-    Health: "💊",
-    Education: "📚",
-    Salary: "💰",
-    Freelance: "💻",
-    Investment: "📈",
-    Gift: "🎁",
-    Business: "🏢",
-    Other: "📦",
-  };
 
   const totalFiltered = calculateBalance(
     calculateTotalIncome(filteredTxns),
@@ -329,7 +326,7 @@ export default function Transactions() {
                       role="img"
                       aria-label={txn.category}
                     >
-                      {categoryEmojis[txn.category] || "📦"}
+                      {getCategoryIcon(txn.category, txn.type)}
                     </div>
 
                     <div>
@@ -465,7 +462,13 @@ export default function Transactions() {
                   type="button"
                   role="tab"
                   aria-selected={editType === t}
-                  onClick={() => setEditType(t)}
+                  onClick={() => {
+                    setEditType(t);
+                    const targetCats = t === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+                    if (!targetCats.some((c) => c.name === editCategory)) {
+                      setEditCategory(t === "expense" ? "Food" : "Salary");
+                    }
+                  }}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-semibold capitalize transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     editType === t
                       ? t === "expense"
@@ -477,6 +480,19 @@ export default function Transactions() {
                   {t}
                 </button>
               ))}
+            </div>
+
+            {/* Date */}
+            <div className="space-y-1">
+              <label htmlFor="edit-date-input" className="text-xs font-semibold text-muted-foreground">Date</label>
+              <Input
+                id="edit-date-input"
+                aria-label="Transaction Date"
+                type="date"
+                value={editDate}
+                onChange={(e) => setEditDate(e.target.value)}
+                className="h-10 rounded-xl"
+              />
             </div>
 
             {/* Amount */}
@@ -502,9 +518,9 @@ export default function Transactions() {
                 onChange={(e) => setEditCategory(e.target.value)}
                 className="w-full h-10 rounded-xl bg-background border border-border px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
-                {Object.keys(categoryEmojis).map((cat) => (
-                  <option key={cat} value={cat}>
-                    {categoryEmojis[cat]} {cat}
+                {(editType === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES).map((cat) => (
+                  <option key={cat.name} value={cat.name}>
+                    {cat.icon} {cat.name}
                   </option>
                 ))}
               </select>

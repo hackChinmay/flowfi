@@ -1,4 +1,4 @@
-import type { Transaction } from "./storage";
+import type { Transaction } from "@/types/transaction";
 import { parseTransactionDate } from "./financial";
 
 /**

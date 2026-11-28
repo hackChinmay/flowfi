@@ -129,3 +129,13 @@ npm run build        # Production bundle build
 3. **Use `validateTransactionAmount`**: Validate all user-entered monetary amounts using `src/lib/validation.ts` to enforce positive values and the ₹100 Crore ceiling.
 4. **Use Integer Paise Arithmetic**: Never perform direct floating-point addition/subtraction on monetary values. Always use the helper functions in `src/lib/financial.ts`.
 5. **Always Scope Firestore Queries**: Always query Firestore with `where("userId", "==", user.uid)` to comply with Firestore Security Rules.
+
+---
+
+## 8. Product User Journeys & End-to-End Workflows
+
+- **Transaction Creation & Backdating**: Users can record income and expenses with explicit dates, amount validation, and category selection.
+- **Transaction Editing & Lifecycle**: In-place modification of transaction amount, category, description, and date with instant reactive recalculation of balance, budget usage, and category breakdowns.
+- **Data Portability & Backup**: Full transaction history export in RFC 4180 CSV format with formula injection protection (`'`, `=`, `+`, `-`, `@`), accessible from both History (`Transactions.tsx`) and Privacy Settings (`Profile.tsx`).
+- **Financial Planning**: Continuous budget tracking against monthly spending limits and progress tracking towards named savings goals.
+- **Analytics & Visualizations**: Reactive monthly cashflow comparison and category breakdown charts rendered via Recharts with paise-precision arithmetic.

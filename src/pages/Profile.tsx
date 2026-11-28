@@ -3,7 +3,7 @@ import { auth, db } from "@/lib/firebase";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTransactions } from "@/contexts/TransactionContext";
 import { useNavigate } from "react-router-dom";
-import { LogOut, Moon, Sun, User, Mail, Briefcase, Wallet, Pencil, Check, X, Target, Flame, ShieldAlert, Trash2 } from "lucide-react";
+import { LogOut, Moon, Sun, User, Mail, Briefcase, Wallet, Pencil, Check, X, Target, Flame, ShieldAlert, Trash2, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useState, useEffect, useMemo } from "react";
@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { getStreak, calculateStreakFromTransactions, formatCurrency } from "@/lib/storage";
 import { roundCurrency } from "@/lib/financial";
 import { getErrorMessage } from "@/lib/errorHandler";
+import { downloadTransactionsCSV } from "@/lib/exportUtils";
 import { useTheme } from "@/contexts/ThemeContext";
 import ThemeToggle from "@/components/ThemeToggle";
 import {
@@ -430,6 +431,30 @@ export default function Profile() {
         <p className="text-xs text-muted-foreground leading-relaxed">
           FlowFi respects your privacy. You can permanently erase all your personal financial transactions, spending limits, savings goals, and account profile from Cloud Firestore at any time.
         </p>
+        <Button
+          onClick={() => {
+            if (!txns || txns.length === 0) {
+              toast({
+                title: "No Data to Export",
+                description: "You have not recorded any transactions yet.",
+              });
+              return;
+            }
+            const ok = downloadTransactionsCSV(txns, "flowfi-backup");
+            if (ok) {
+              toast({
+                title: "Data Backup Downloaded",
+                description: `${txns.length} transactions exported as RFC 4180 CSV.`,
+              });
+            }
+          }}
+          variant="outline"
+          aria-label="Export all financial records as CSV"
+          className="w-full rounded-xl text-xs h-10 font-medium"
+        >
+          <Download className="mr-2" size={14} aria-hidden="true" />
+          Export All Transactions (CSV Backup)
+        </Button>
         <Button
           onClick={() => {
             setDeleteConfirmText("");

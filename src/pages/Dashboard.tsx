@@ -1,6 +1,6 @@
 import { useAuth } from "@/contexts/AuthContext";
 import { useTransactions } from "@/contexts/TransactionContext";
-import { CATEGORY_CSS, CATEGORY_BG, getStreak, calculateStreakFromTransactions } from "@/lib/storage";
+import { CATEGORY_CSS, CATEGORY_BG, getStreak, calculateStreakFromTransactions, getCategoryIcon } from "@/lib/storage";
 import {
   formatCurrency,
   calculateTotalIncome,
@@ -331,6 +331,12 @@ export default function Dashboard() {
                 <p>Your top spending category is <strong>{categoryBreakdown[0].name}</strong> at {Math.round(categoryBreakdown[0].percent)}% of total expenses.</p>
               </div>
             )}
+            {income === 0 && expenses > 0 && (
+              <div className="flex items-start gap-2.5 text-xs bg-destructive/8 rounded-xl p-3">
+                <span className="text-base shrink-0" aria-hidden="true">⚠️</span>
+                <p>You have recorded {formatCurrency(expenses)} in expenses with no income logged yet this month.</p>
+              </div>
+            )}
             {income > 0 && expenses / income < 0.5 ? (
               <div className="flex items-start gap-2.5 text-xs bg-primary/8 rounded-xl p-3">
                 <span className="text-base shrink-0" aria-hidden="true">🎉</span>
@@ -435,7 +441,7 @@ export default function Dashboard() {
                   role="img"
                   aria-label={txn.category}
                 >
-                  {getCategoryEmoji(txn.category)}
+                  {getCategoryIcon(txn.category, txn.type)}
                 </div>
                 <div>
                   <p className="text-sm font-medium">{txn.category}</p>
@@ -453,9 +459,4 @@ export default function Dashboard() {
       </section>
     </main>
   );
-}
-
-function getCategoryEmoji(cat: string): string {
-  const map: Record<string, string> = { Food: "🍕", Transport: "🚗", Shopping: "🛍️", Entertainment: "🎬", Bills: "📄", Health: "💊", Education: "📚", Salary: "💰", Freelance: "💻", Investment: "📈", Gift: "🎁" };
-  return map[cat] || "📦";
 }

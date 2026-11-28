@@ -20,6 +20,7 @@ export default function AddExpense() {
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("Food");
   const [description, setDescription] = useState("");
+  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [loading, setLoading] = useState(false);
   const [added, setAdded] = useState(false);
 
@@ -56,13 +57,15 @@ export default function AddExpense() {
     try {
       setLoading(true);
 
+      const txnDate = date ? new Date(date).toISOString() : new Date().toISOString();
+
       await addTransaction({
         type,
         amount: parsedAmount,
         category,
         description: (description || "").trim(),
         createdAt: serverTimestamp(),
-        date: new Date().toISOString(),
+        date: txnDate,
       }, user.uid);
 
       updateStreak(user.uid);
@@ -79,6 +82,7 @@ export default function AddExpense() {
       // Reset form
       setAmount("");
       setDescription("");
+      setDate(new Date().toISOString().split("T")[0]);
       setCategory(type === "expense" ? "Food" : "Salary");
 
     } catch (error) {
@@ -178,6 +182,19 @@ export default function AddExpense() {
               );
             })}
           </div>
+        </div>
+
+        {/* Date Selector */}
+        <div className="space-y-1">
+          <label htmlFor="date-input" className="text-xs font-medium text-muted-foreground">Transaction Date</label>
+          <Input
+            id="date-input"
+            aria-label="Transaction Date"
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="h-10 rounded-xl bg-card border-border text-sm"
+          />
         </div>
 
         {/* Description */}

@@ -195,7 +195,7 @@ export default function Analytics() {
                         <div className="flex justify-between text-xs font-medium">
                           <span>{cat.name}</span>
                           <span className="text-muted-foreground">
-                            {formatCurrency(cat.value)} ({cat.percent}%)
+                            {formatCurrency(cat.amount || cat.value || 0)} ({cat.percent}%)
                           </span>
                         </div>
 

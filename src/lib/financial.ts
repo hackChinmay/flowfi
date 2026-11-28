@@ -22,6 +22,7 @@ export interface TransactionLike {
 export interface CategoryBreakdownItem {
   name: string;
   amount: number;
+  value?: number;
   percent: number;
 }
 
@@ -262,6 +263,7 @@ export function filterTransactionsByMonth(
 ): TransactionLike[] {
   if (!txns || !Array.isArray(txns)) return [];
   return txns.filter((t) => {
+    if (!t.date && !t.createdAt) return false;
     const d = parseTransactionDate(t);
     return d.getFullYear() === year && d.getMonth() === monthZeroIndexed;
   });
@@ -290,6 +292,7 @@ export function filterTransactionsByYear(
 ): TransactionLike[] {
   if (!txns || !Array.isArray(txns)) return [];
   return txns.filter((t) => {
+    if (!t.date && !t.createdAt) return false;
     const d = parseTransactionDate(t);
     return d.getFullYear() === year;
   });
@@ -376,7 +379,7 @@ export function calculateCategoryBreakdown(
       const percent = totalExpPaise > 0
         ? roundPercent((paise / totalExpPaise) * 100, 1)
         : 0;
-      return { name, amount, percent };
+      return { name, amount, value: amount, percent };
     })
     .sort((a, b) => b.amount - a.amount);
 }
