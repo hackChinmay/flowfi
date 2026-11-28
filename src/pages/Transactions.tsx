@@ -165,9 +165,19 @@ export default function Transactions() {
 
     let isoDate = editingTxn.date;
     if (editDate) {
-      const parsed = new Date(editDate);
-      if (!isNaN(parsed.getTime())) {
-        isoDate = parsed.toISOString();
+      const origDate = parseTransactionDate(editingTxn);
+      const origDateStr = !isNaN(origDate.getTime()) ? origDate.toISOString().split("T")[0] : "";
+      if (editDate !== origDateStr) {
+        const parts = editDate.split("-").map(Number);
+        if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
+          const hours = !isNaN(origDate.getTime()) ? origDate.getHours() : 12;
+          const minutes = !isNaN(origDate.getTime()) ? origDate.getMinutes() : 0;
+          const seconds = !isNaN(origDate.getTime()) ? origDate.getSeconds() : 0;
+          const d = new Date(parts[0], parts[1] - 1, parts[2], hours, minutes, seconds);
+          isoDate = !isNaN(d.getTime()) ? d.toISOString() : new Date(editDate).toISOString();
+        } else {
+          isoDate = new Date(editDate).toISOString();
+        }
       }
     }
 

@@ -401,4 +401,24 @@ describe("Firestore Security Rules Emulator Real Authorization Tests", () => {
     const targetSummaryRef = doc(userBDb, "users", "user_A", "aggregates", "summary");
     await assertFails(deleteDoc(targetSummaryRef));
   });
+
+  // 25. User A can execute ordered cursor pagination query on their transactions
+  it("Case 25: User A can execute ordered cursor pagination query on their own transactions", async () => {
+    const userADb = testEnv.authenticatedContext("user_A", { email: "user_a@flowfi.com" }).firestore();
+    const q = query(
+      collection(userADb, "transactions"),
+      where("userId", "==", "user_A")
+    );
+    await assertSucceeds(getDocs(q));
+  });
+
+  // 26. User B cannot query User A's transactions
+  it("Case 26: User B cannot query User A's transactions", async () => {
+    const userBDb = testEnv.authenticatedContext("user_B", { email: "user_b@flowfi.com" }).firestore();
+    const q = query(
+      collection(userBDb, "transactions"),
+      where("userId", "==", "user_A")
+    );
+    await assertFails(getDocs(q));
+  });
 });

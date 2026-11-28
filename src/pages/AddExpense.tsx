@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
-import { addTransaction, EXPENSE_CATEGORIES, INCOME_CATEGORIES, CATEGORY_CSS } from "@/lib/db";
+import { useTransactions } from "@/contexts/TransactionContext";
+import { addTransaction as dbAddTransaction, EXPENSE_CATEGORIES, INCOME_CATEGORIES, CATEGORY_CSS } from "@/lib/db";
 import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -8,19 +10,42 @@ import { Check, Sparkles } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
 import { serverTimestamp } from "firebase/firestore";
 import { updateStreak } from "@/lib/storage";
-import { roundCurrency } from "@/lib/financial";
+import { roundCurrency, constructTransactionDate } from "@/lib/financial";
 import { getErrorMessage } from "@/lib/errorHandler";
 import { validateTransactionAmount } from "@/lib/validation";
 
 export default function AddExpense() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const location = useLocation();
 
-  const [type, setType] = useState<"expense" | "income">("expense");
+  // Safely consume TransactionContext if mounted inside TransactionProvider
+  let transactionContext: ReturnType<typeof useTransactions> | null = null;
+  try {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    transactionContext = useTransactions();
+  } catch {
+    transactionContext = null;
+  }
+
+  // Support pre-selecting type from navigation state or URL query
+  const navState = location.state as { type?: "expense" | "income" } | null;
+  const queryType = new URLSearchParams(location.search).get("type");
+  const initialType: "expense" | "income" =
+    navState?.type ||
+    (queryType === "income" || queryType === "expense" ? queryType : "expense");
+
+  const [type, setType] = useState<"expense" | "income">(initialType);
   const [amount, setAmount] = useState("");
-  const [category, setCategory] = useState("Food");
+  const [category, setCategory] = useState(() => (initialType === "expense" ? "Food" : "Salary"));
   const [description, setDescription] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [date, setDate] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  });
   const [loading, setLoading] = useState(false);
   const [added, setAdded] = useState(false);
 
@@ -57,16 +82,22 @@ export default function AddExpense() {
     try {
       setLoading(true);
 
-      const txnDate = date ? new Date(date).toISOString() : new Date().toISOString();
+      const txnDate = constructTransactionDate(date);
 
-      await addTransaction({
+      const txnPayload = {
         type,
         amount: parsedAmount,
         category,
         description: (description || "").trim(),
         createdAt: serverTimestamp(),
         date: txnDate,
-      }, user.uid);
+      };
+
+      if (transactionContext?.addTransaction) {
+        await transactionContext.addTransaction(txnPayload);
+      } else {
+        await dbAddTransaction(txnPayload, user.uid);
+      }
 
       updateStreak(user.uid);
 
@@ -82,7 +113,11 @@ export default function AddExpense() {
       // Reset form
       setAmount("");
       setDescription("");
-      setDate(new Date().toISOString().split("T")[0]);
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, "0");
+      const d = String(now.getDate()).padStart(2, "0");
+      setDate(`${y}-${m}-${d}`);
       setCategory(type === "expense" ? "Food" : "Salary");
 
     } catch (error) {

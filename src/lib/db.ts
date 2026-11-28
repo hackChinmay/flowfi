@@ -563,7 +563,12 @@ export const getRecentTransactions = async (userId: string, count: number = 5): 
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
     const docs = snapshot.docs.map(doc => mapDocToTransaction(doc.id, doc.data()));
-    docs.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    docs.sort((a, b) => {
+      const timeA = new Date(a.date || 0).getTime();
+      const timeB = new Date(b.date || 0).getTime();
+      if (timeB !== timeA) return timeB - timeA;
+      return b.id.localeCompare(a.id);
+    });
     return docs.slice(0, count);
   }
 };
@@ -620,7 +625,12 @@ export const getPaginatedTransactions = async (
     if (categoryFilter) {
       docs = docs.filter((d) => d.category === categoryFilter);
     }
-    docs.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    docs.sort((a, b) => {
+      const timeA = new Date(a.date || 0).getTime();
+      const timeB = new Date(b.date || 0).getTime();
+      if (timeB !== timeA) return timeB - timeA;
+      return b.id.localeCompare(a.id);
+    });
     let startIndex = 0;
     if (lastDoc) {
       const idx = docs.findIndex(d => d.id === lastDoc.id);

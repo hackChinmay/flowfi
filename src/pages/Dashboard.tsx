@@ -195,8 +195,8 @@ export default function Dashboard() {
       {/* Quick Actions */}
       <section aria-label="Quick Actions" className="grid grid-cols-4 gap-2 animate-fade-in-up stagger-2">
         {[
-          { label: "Add Income", emoji: "💰", gradient: "gradient-primary", action: () => navigate("/add") },
-          { label: "Add Expense", emoji: "💸", gradient: "gradient-warm", action: () => navigate("/add") },
+          { label: "Add Income", emoji: "💰", gradient: "gradient-primary", action: () => navigate("/add", { state: { type: "income" } }) },
+          { label: "Add Expense", emoji: "💸", gradient: "gradient-warm", action: () => navigate("/add", { state: { type: "expense" } }) },
           { label: "Analytics", emoji: "📊", gradient: "gradient-cool", action: () => navigate("/analytics") },
           { label: "Goals", emoji: "🎯", gradient: "gradient-accent", action: () => navigate("/profile") },
         ].map(item => (

@@ -324,3 +324,31 @@ FlowFi audited the stored summary document against Cloud Firestore's 1 MiB (1,04
 For enterprise multi-device deployments with high concurrent write throughput (>1 write/second per user):
 1. **Cloud Functions Event Triggers**: Deploy a Google Cloud Function (`onDocumentWritten("transactions/{txnId}")`) to maintain the aggregate document server-side, eliminating client compute overhead.
 2. **Distributed Counters**: If write rates exceed Firestore's 1 write/second per document limit, implement distributed shard counters for aggregate totals.
+
+---
+
+## 12. Transaction History Visibility, Query Consistency & Retrieval Lifecycle
+
+FlowFi implements a multi-tiered transaction visibility and retrieval architecture that ensures every persisted transaction is discoverable in the transaction history while preserving bounded network transfer and memory efficiency:
+
+### 12.1 Real-Time Creation Timestamping (`constructTransactionDate`)
+- **Root Cause of Prior Inversion**: When a date input defaults to `YYYY-MM-DD` (e.g. `2026-11-28`), constructing `new Date(date).toISOString()` yields UTC midnight (`2026-11-28T00:00:00.000Z`). In Firestore queries ordered by `orderBy("date", "desc")`, transactions created during the day sorted *behind* transactions created earlier with non-midnight timestamps.
+- **Accurate Timestamp Strategy**:
+  - If the transaction is created for the current day, `constructTransactionDate` preserves the exact current millisecond timestamp (`new Date().toISOString()`), ensuring it immediately sorts to the top of the history list.
+  - If a historical date is selected, it sets midday (12:00:00 local time) to prevent timezone shifts across international borders.
+
+### 12.2 Multi-Tier Retrieval & Fallback Cache Merging (`usePaginatedTransactions`)
+- **Initial Render Resilience**: On mount, `usePaginatedTransactions` initializes state immediately with matching records from `fallbackTransactions` (supplied by `TransactionContext`'s bounded real-time listener). This prevents white-screen flickers and ensures instantaneous UI readiness.
+- **Real-Time Listener Integration**: A dedicated effect tracks known transaction IDs. When a new transaction arrives via `onSnapshot` (including local latency-compensated writes), it is immediately merged into the paginated list and sorted in descending chronological order without requiring a full page reload or network query.
+- **Query Fallback Merging**: When `getPaginatedTransactions` executes, any recently added transactions from the real-time cache that have not yet been indexed by the backend server query are merged into the top of the list with ID deduplication.
+- **Cursor Pagination Beyond 50 Records**: FlowFi guarantees that every transaction is discoverable:
+  - Users discover subsequent pages using Firestore `startAfter(lastDoc)` cursors via `loadMore()`.
+  - Transactions beyond the latest 50 records are queried on-demand in bounded 20-item pages, maintaining low memory consumption and bounded bandwidth usage.
+
+### 12.3 Robust Date Parsing & Period Reporting (`src/lib/financial.ts`)
+- **Explicit Invalid Date Detection**: `parseTransactionDate` returns `new Date(NaN)` on missing, null, or corrupted dates instead of silently substituting today's date.
+- **Clean Grouping & Filtering**: Transactions with invalid dates are grouped under `"Other"` in the UI and excluded from monthly/yearly totals (`filterTransactionsByMonth`, `filterTransactionsByYear`), preventing historical corruptions from polluting current period totals.
+
+### 12.4 Immediate Account Boundary Isolation
+- **Session Purge**: On sign-out or account switch, `usePaginatedTransactions` immediately purges all transaction records, resets `lastDocRef.current` cursor to `null`, and clears all tracking sets, ensuring absolute data isolation between different authenticated sessions.
+

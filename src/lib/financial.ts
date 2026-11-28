@@ -232,11 +232,13 @@ export function calculateExpenseRatio(totalIncome: number, totalExpenses: number
 /**
  * Robustly parses a date from Firestore Timestamp ({ seconds, nanoseconds }),
  * ISO string, Date object, or numeric milliseconds.
+ * Returns an invalid Date (isNaN(d.getTime())) if date is missing or unparseable,
+ * allowing callers to distinguish valid dates from corrupted/missing dates.
  */
 export function parseTransactionDate(t: TransactionLike | null | undefined): Date {
-  if (!t) return new Date();
+  if (!t) return new Date(NaN);
   const raw = t.date || t.createdAt;
-  if (!raw) return new Date();
+  if (!raw) return new Date(NaN);
 
   // Firestore Timestamp
   if (typeof raw === "object" && typeof raw.seconds === "number") {
@@ -245,12 +247,41 @@ export function parseTransactionDate(t: TransactionLike | null | undefined): Dat
 
   // Date instance
   if (raw instanceof Date) {
-    return isNaN(raw.getTime()) ? new Date() : raw;
+    return raw;
   }
 
   // String / Number
   const parsed = new Date(raw);
-  return isNaN(parsed.getTime()) ? new Date() : parsed;
+  return parsed;
+}
+
+/**
+ * Constructs an accurate ISO timestamp from date input string (YYYY-MM-DD).
+ * If the user selected today's date (or defaulted to today), preserves the current
+ * timestamp (hour/min/sec/ms) so sorting orders transactions chronologically within today.
+ * If user selected a custom date, uses noon UTC/local to avoid timezone drift.
+ */
+export function constructTransactionDate(dateInput?: string): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  const todayLocal = `${year}-${month}-${day}`;
+  const todayUtc = now.toISOString().split("T")[0];
+
+  if (!dateInput || dateInput === todayLocal || dateInput === todayUtc) {
+    return now.toISOString();
+  }
+
+  const parts = dateInput.split("-").map(Number);
+  if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
+    const [y, m, d] = parts;
+    const constructed = new Date(y, m - 1, d, 12, 0, 0, 0);
+    return !isNaN(constructed.getTime()) ? constructed.toISOString() : now.toISOString();
+  }
+
+  const parsed = new Date(dateInput);
+  return !isNaN(parsed.getTime()) ? parsed.toISOString() : now.toISOString();
 }
 
 /**
@@ -265,6 +296,7 @@ export function filterTransactionsByMonth(
   return txns.filter((t) => {
     if (!t.date && !t.createdAt) return false;
     const d = parseTransactionDate(t);
+    if (isNaN(d.getTime())) return false;
     return d.getFullYear() === year && d.getMonth() === monthZeroIndexed;
   });
 }
@@ -294,6 +326,7 @@ export function filterTransactionsByYear(
   return txns.filter((t) => {
     if (!t.date && !t.createdAt) return false;
     const d = parseTransactionDate(t);
+    if (isNaN(d.getTime())) return false;
     return d.getFullYear() === year;
   });
 }
