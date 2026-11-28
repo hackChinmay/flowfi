@@ -16,33 +16,25 @@ import {
 import { auth, db } from "./firebase";
 import { roundCurrency } from "./financial";
 
-export interface TransactionInput {
-  id?: string;
-  userId?: string;
-  amount: number | string;
-  type: "income" | "expense";
-  category: string;
-  description?: string;
-  date?: string | Date;
-  createdAt?: unknown;
-}
+export type {
+  TransactionInput,
+  TransactionUpdates,
+  TransactionRecord
+} from "@/types/transaction";
 
-export type TransactionUpdates = Partial<Omit<TransactionInput, "userId" | "createdAt">> & {
-  userId?: never;
-  createdAt?: never;
-};
+import type {
+  TransactionInput,
+  TransactionUpdates,
+  TransactionRecord
+} from "@/types/transaction";
 
-export interface TransactionRecord {
-  id: string;
-  userId?: string;
-  amount?: number;
-  type?: string;
-  category?: string;
-  description?: string;
-  date?: string;
-  createdAt?: unknown;
-  [key: string]: unknown;
-}
+export {
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  CATEGORY_CSS,
+  CATEGORY_COLORS,
+  CATEGORY_BG
+} from "./categories";
 
 // Add transaction with enforced authenticated user ownership, monetary rounding, and idempotent creation
 export const addTransaction = async (data: TransactionInput, expectedUid?: string): Promise<string> => {
@@ -249,35 +241,4 @@ export const getMonthlyTransactions = async (userId: string, year: number, month
   const startDate = new Date(year, month, 1, 0, 0, 0, 0).toISOString();
   const endDate = new Date(year, month + 1, 0, 23, 59, 59, 999).toISOString();
   return getTransactionsByDateRange(userId, startDate, endDate);
-};
-// ✅ CATEGORY DATA
-
-export const EXPENSE_CATEGORIES = [
-  { name: "Food", icon: "🍕" },
-  { name: "Transport", icon: "🚗" },
-  { name: "Shopping", icon: "🛍️" },
-  { name: "Bills", icon: "💡" },
-  { name: "Health", icon: "🏥" },
-  { name: "Entertainment", icon: "🎮" },
-];
-
-export const INCOME_CATEGORIES = [
-  { name: "Salary", icon: "💰" },
-  { name: "Freelance", icon: "💻" },
-  { name: "Business", icon: "🏢" },
-  { name: "Investment", icon: "📈" },
-];
-
-export const CATEGORY_CSS: Record<string, string> = {
-  Food: "bg-orange-500/20 text-orange-400",
-  Transport: "bg-blue-500/20 text-blue-400",
-  Shopping: "bg-pink-500/20 text-pink-400",
-  Bills: "bg-yellow-500/20 text-yellow-400",
-  Health: "bg-red-500/20 text-red-400",
-  Entertainment: "bg-purple-500/20 text-purple-400",
-
-  Salary: "bg-green-500/20 text-green-400",
-  Freelance: "bg-indigo-500/20 text-indigo-400",
-  Business: "bg-cyan-500/20 text-cyan-400",
-  Investment: "bg-emerald-500/20 text-emerald-400",
 };

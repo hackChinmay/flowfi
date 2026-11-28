@@ -20,6 +20,8 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import ThemeToggle from "@/components/ThemeToggle";
+import ErrorRetryBanner from "@/components/ErrorRetryBanner";
+import { validateTransactionAmount } from "@/lib/validation";
 
 export default function Transactions() {
   const { user } = useAuth();
@@ -142,15 +144,12 @@ export default function Transactions() {
 
   const handleSaveEdit = useCallback(async () => {
     if (!editingTxn || editLoading) return;
-    const safeAmount = roundCurrency(editAmount);
-    if (isNaN(safeAmount) || safeAmount <= 0) {
-      toast({ title: "Invalid Amount", description: "Please enter a valid positive amount", variant: "destructive" });
+    const validation = validateTransactionAmount(editAmount);
+    if (!validation.isValid || !validation.sanitizedAmount) {
+      toast({ title: validation.error === "Amount cannot exceed ₹100 Crore" ? "Amount Too High" : "Invalid Amount", description: validation.error, variant: "destructive" });
       return;
     }
-    if (safeAmount > 1000000000) {
-      toast({ title: "Amount Too High", description: "Amount cannot exceed ₹100 Crore", variant: "destructive" });
-      return;
-    }
+    const safeAmount = validation.sanitizedAmount;
 
     try {
       setEditLoading(true);
@@ -235,21 +234,7 @@ export default function Transactions() {
       </div>
 
       {/* Database Error Banner with Retry */}
-      {txnsError && (
-        <div className="bg-destructive/10 border border-destructive/20 text-destructive rounded-2xl p-4 flex items-center justify-between text-xs font-semibold gap-3 animate-fade-in-up">
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={16} className="shrink-0" aria-hidden="true" />
-            <span>{txnsError}</span>
-          </div>
-          <button
-            onClick={refresh}
-            aria-label="Retry loading transactions"
-            className="px-2.5 py-1 bg-destructive/15 hover:bg-destructive/25 text-destructive rounded-lg text-xs font-bold transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      <ErrorRetryBanner error={txnsError} onRetry={refresh} />
 
       {/* Search Bar */}
       <div className="relative">

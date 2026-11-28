@@ -1,71 +1,39 @@
-export interface User {
-  id: string;
-  fullName: string;
-  email: string;
-  gender: string;
-  profession: string;
-  spendingLimit: number;
-  createdAt: string;
-  savingsGoal?: number;
-  savingsGoalName?: string;
-}
+/**
+ * FlowFi Storage & Client Session Cleanup
+ * 
+ * Manages streak persistence and secure client-side storage cleanup.
+ * All core entities (Transaction, User) are centralized in src/types/
+ * and categories in src/lib/categories.ts.
+ */
 
-export interface Transaction {
-  id: string;
-  userId: string;
-  type: "income" | "expense";
-  amount: number;
-  category: string;
-  description: string;
-  date: string;
-}
+import type { UserProfile } from "@/types/user";
+import type { Transaction } from "@/types/transaction";
 
-const TRANSACTIONS_KEY = "flowfi_transactions";
+export type { UserProfile, User } from "@/types/user";
+export type { Transaction } from "@/types/transaction";
+
 const SESSION_KEY = "flowfi_session";
 const STREAK_KEY = "flowfi_streak";
 
-export function getTransactions(): Transaction[] {
-  return JSON.parse(localStorage.getItem(TRANSACTIONS_KEY) || "[]");
-}
-
-function saveTransactions(txns: Transaction[]) {
-  localStorage.setItem(TRANSACTIONS_KEY, JSON.stringify(txns));
-}
-
+/**
+ * Scrubs all client session keys, cached tokens, and legacy local identifiers.
+ */
 export function signOut() {
   localStorage.removeItem(SESSION_KEY);
   localStorage.removeItem("auth_password");
   localStorage.removeItem("auth_email");
+  localStorage.removeItem("flowfi_session");
   localStorage.removeItem("flowfi_users");
-  localStorage.removeItem(TRANSACTIONS_KEY);
+  localStorage.removeItem("flowfi_transactions");
 }
 
+/**
+ * Clears user-scoped cached storage on account switch or logout.
+ */
 export function clearUserData(userId?: string) {
   if (userId) {
     localStorage.removeItem(`${STREAK_KEY}_${userId}`);
   }
-}
-
-export function addTransaction(txn: Omit<Transaction, "id" | "date">): Transaction {
-  const transactions = getTransactions();
-  const newTxn: Transaction = {
-    ...txn,
-    id: crypto.randomUUID(),
-    date: new Date().toISOString(),
-  };
-  transactions.push(newTxn);
-  saveTransactions(transactions);
-  updateStreak(txn.userId);
-  return newTxn;
-}
-
-export function deleteTransaction(id: string) {
-  const transactions = getTransactions().filter(t => t.id !== id);
-  saveTransactions(transactions);
-}
-
-export function getUserTransactions(userId: string): Transaction[] {
-  return getTransactions().filter(t => t.userId === userId);
 }
 
 export {
@@ -80,8 +48,18 @@ export {
   calculateRemainingBudget,
   calculateSavingsProgress,
   calculateSavingsRate,
-  calculateCategoryBreakdown
+  calculateCategoryBreakdown,
 } from "./financial";
+
+export {
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  CATEGORY_COLORS,
+  CATEGORY_CSS,
+  CATEGORY_BG,
+  getCategoryBadgeClass,
+  getCategoryIcon,
+} from "./categories";
 
 // Streak tracking
 export function updateStreak(userId: string) {
@@ -121,10 +99,10 @@ export function calculateStreakFromTransactions(
   for (const t of txns) {
     const raw = t.date || t.createdAt;
     let d: Date | null = null;
-    if (raw?.seconds) {
+    if (raw && typeof raw === "object" && "seconds" in raw && typeof raw.seconds === "number") {
       d = new Date(raw.seconds * 1000);
     } else if (raw) {
-      d = new Date(raw);
+      d = new Date(raw as string | number | Date);
     }
     if (d && !isNaN(d.getTime())) {
       const yyyy = d.getFullYear();
@@ -169,67 +147,3 @@ export function calculateStreakFromTransactions(
 
   return streak;
 }
-
-export const CATEGORY_COLORS: Record<string, string> = {
-  Food: "cat-food",
-  Transport: "cat-transport",
-  Shopping: "cat-shopping",
-  Entertainment: "cat-entertainment",
-  Bills: "cat-bills",
-  Health: "cat-health",
-  Education: "cat-education",
-  Salary: "cat-salary",
-  Freelance: "cat-freelance",
-  Investment: "cat-investment",
-  Gift: "cat-gift",
-  Other: "cat-other",
-};
-
-export const CATEGORY_CSS: Record<string, string> = {
-  Food: "bg-cat-food/15 text-cat-food",
-  Transport: "bg-cat-transport/15 text-cat-transport",
-  Shopping: "bg-cat-shopping/15 text-cat-shopping",
-  Entertainment: "bg-cat-entertainment/15 text-cat-entertainment",
-  Bills: "bg-cat-bills/15 text-cat-bills",
-  Health: "bg-cat-health/15 text-cat-health",
-  Education: "bg-cat-education/15 text-cat-education",
-  Salary: "bg-cat-salary/15 text-cat-salary",
-  Freelance: "bg-cat-freelance/15 text-cat-freelance",
-  Investment: "bg-cat-investment/15 text-cat-investment",
-  Gift: "bg-cat-gift/15 text-cat-gift",
-  Other: "bg-cat-other/15 text-cat-other",
-};
-
-export const CATEGORY_BG: Record<string, string> = {
-  Food: "bg-cat-food",
-  Transport: "bg-cat-transport",
-  Shopping: "bg-cat-shopping",
-  Entertainment: "bg-cat-entertainment",
-  Bills: "bg-cat-bills",
-  Health: "bg-cat-health",
-  Education: "bg-cat-education",
-  Salary: "bg-cat-salary",
-  Freelance: "bg-cat-freelance",
-  Investment: "bg-cat-investment",
-  Gift: "bg-cat-gift",
-  Other: "bg-cat-other",
-};
-
-export const EXPENSE_CATEGORIES = [
-  { name: "Food", icon: "🍕" },
-  { name: "Transport", icon: "🚗" },
-  { name: "Shopping", icon: "🛍️" },
-  { name: "Entertainment", icon: "🎬" },
-  { name: "Bills", icon: "📄" },
-  { name: "Health", icon: "💊" },
-  { name: "Education", icon: "📚" },
-  { name: "Other", icon: "📦" },
-];
-
-export const INCOME_CATEGORIES = [
-  { name: "Salary", icon: "💰" },
-  { name: "Freelance", icon: "💻" },
-  { name: "Investment", icon: "📈" },
-  { name: "Gift", icon: "🎁" },
-  { name: "Other", icon: "📦" },
-];

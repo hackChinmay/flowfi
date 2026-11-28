@@ -19,6 +19,7 @@ import {
 import { TrendingUp, TrendingDown, BarChart2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ThemeToggle from "@/components/ThemeToggle";
+import ErrorRetryBanner from "@/components/ErrorRetryBanner";
 
 const CHART_COLORS = [
   "#22c55e", "#3b82f6", "#a855f7",
@@ -80,21 +81,7 @@ export default function Analytics() {
       </div>
 
       {/* Database Error Banner with Retry */}
-      {txnsError && (
-        <div className="bg-destructive/10 border border-destructive/20 text-destructive rounded-2xl p-4 flex items-center justify-between text-xs font-semibold gap-3 animate-fade-in-up">
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={16} className="shrink-0" aria-hidden="true" />
-            <span>{txnsError}</span>
-          </div>
-          <button
-            onClick={refresh}
-            aria-label="Retry loading transactions"
-            className="px-2.5 py-1 bg-destructive/15 hover:bg-destructive/25 text-destructive rounded-lg text-xs font-bold transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      <ErrorRetryBanner error={txnsError} onRetry={refresh} />
 
       {/* STATS */}
       <div className="grid grid-cols-3 gap-3">

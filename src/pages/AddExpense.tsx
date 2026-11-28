@@ -10,6 +10,7 @@ import { serverTimestamp } from "firebase/firestore";
 import { updateStreak } from "@/lib/storage";
 import { roundCurrency } from "@/lib/financial";
 import { getErrorMessage } from "@/lib/errorHandler";
+import { validateTransactionAmount } from "@/lib/validation";
 
 export default function AddExpense() {
   const { user } = useAuth();
@@ -41,24 +42,16 @@ export default function AddExpense() {
       return;
     }
 
-    const parsedAmount = roundCurrency(amount);
-    if (!amount || isNaN(parsedAmount) || parsedAmount <= 0) {
+    const validation = validateTransactionAmount(amount);
+    if (!validation.isValid || !validation.sanitizedAmount) {
       toast({
-        title: "Invalid Amount",
-        description: "Please enter a valid positive amount",
+        title: validation.error === "Amount cannot exceed ₹100 Crore" ? "Amount Too High" : "Invalid Amount",
+        description: validation.error,
         variant: "destructive",
       });
       return;
     }
-
-    if (parsedAmount > 1000000000) {
-      toast({
-        title: "Amount Too High",
-        description: "Amount cannot exceed ₹100 Crore",
-        variant: "destructive",
-      });
-      return;
-    }
+    const parsedAmount = validation.sanitizedAmount;
 
     try {
       setLoading(true);

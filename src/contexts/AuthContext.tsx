@@ -309,16 +309,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 1. Delete all user transactions from Firestore in chunks of up to 400
+      // 1. Delete all user transactions from Firestore in iterative chunks of up to 400
       try {
-        const txQ = query(collection(db, "transactions"), where("userId", "==", uid));
-        const txSnap = await getDocs(txQ);
-        const batchSize = 400;
-        for (let i = 0; i < txSnap.docs.length; i += batchSize) {
+        const batchLimit = 400;
+        while (true) {
+          const txQ = query(
+            collection(db, "transactions"),
+            where("userId", "==", uid),
+            limit(batchLimit)
+          );
+          const txSnap = await getDocs(txQ);
+          if (txSnap.empty) {
+            break;
+          }
           const batch = writeBatch(db);
-          const chunk = txSnap.docs.slice(i, i + batchSize);
-          chunk.forEach((d) => batch.delete(d.ref));
+          txSnap.docs.forEach((d) => batch.delete(d.ref));
           await batch.commit();
+          if (txSnap.docs.length < batchLimit) {
+            break;
+          }
         }
       } catch (err: unknown) {
         console.error("Failed to delete user transactions during account deletion:", err);

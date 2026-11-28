@@ -1,0 +1,131 @@
+# FlowFi Developer Architecture & System Design
+
+FlowFi is a personal finance management web application built with React 18, TypeScript, Tailwind CSS, Vite, Cloud Firestore, and Firebase Authentication.
+
+This document describes the actual codebase architecture, lifecycle flows, and development conventions.
+
+---
+
+## 1. Directory Structure
+
+```
+flowfi/
+├── firestore.rules               # Cloud Firestore Security Rules (enforces ownership & constraints)
+├── firestore.indexes.json        # Composite indexes for pagination and range filtering
+├── firebase.json                 # Firebase CLI and emulator suite configuration
+├── vite.config.ts                # Vite build config with vendor chunking & compression
+├── src/
+│   ├── main.tsx                  # React DOM entry point
+│   ├── App.tsx                   # Top-level routing, suspense fallbacks, and context providers
+│   ├── types/                    # Core domain data models & contracts
+│   │   ├── transaction.ts        # Transaction, TransactionInput, TransactionUpdates
+│   │   └── user.ts               # UserProfile, User contracts
+│   ├── contexts/                 # Global React state management
+│   │   ├── AuthContext.tsx       # Firebase Auth, account switching, session freshness & deletion
+│   │   ├── TransactionContext.tsx# Real-time Firestore snapshot listener & transactional CRUD
+│   │   └── ThemeContext.tsx      # Dark/light theme persistence
+│   ├── lib/                      # Core business logic & services
+│   │   ├── firebase.ts           # Centralized Firebase SDK initialization with IndexedDB cache
+│   │   ├── db.ts                 # Firestore query helpers, pagination, and transactional writes
+│   │   ├── financial.ts          # Centralized financial mathematics (integer paise precision)
+│   │   ├── categories.ts         # Authoritative category registry & visual color tokens
+│   │   ├── validation.ts         # Centralized form & financial input validation
+│   │   ├── insights.ts           # Financial mood calculation & personalized saving tips
+│   │   ├── errorHandler.ts       # Categorized error mapping, safe logging & bounded retry
+│   │   ├── exportUtils.ts        # Transaction CSV generation & download
+│   │   └── storage.ts            # Local streak calculations & secure logout/account cleanup
+│   ├── components/               # Shared UI components
+│   │   ├── ErrorRetryBanner.tsx  # Standardized error presentation with retry callback
+│   │   ├── ErrorBoundary.tsx     # React component error boundary
+│   │   ├── OfflineBanner.tsx     # Network status detection & offline banner
+│   │   ├── ThemeToggle.tsx       # Theme switcher control
+│   │   ├── BottomNav.tsx         # Accessible mobile navigation bar
+│   │   └── ui/                   # Reusable Shadcn/Radix UI primitive components
+│   ├── pages/                    # Lazy-loaded page routes
+│   │   ├── Landing.tsx           # Public hero landing page
+│   │   ├── Login.tsx             # Firebase email/password & Google OAuth login
+│   │   ├── Signup.tsx            # New user account registration
+│   │   ├── Dashboard.tsx         # Cashflow summary, balances, mood, and recent transactions
+│   │   ├── Transactions.tsx      # Filterable, searchable transaction history with pagination
+│   │   ├── AddExpense.tsx        # Add new income/expense form with validation
+│   │   ├── Analytics.tsx         # Monthly summaries and category breakdown charts (Recharts)
+│   │   ├── Profile.tsx           # User settings, spending limits, savings goals & deletion
+│   │   └── NotFound.tsx          # 404 fallback page
+│   └── test/                     # Automated testing suite
+│       ├── setup.ts              # Testing setup, jest-dom, and ResizeObserver polyfill
+│       ├── emulator-rules.test.ts# Real Firestore Emulator authorization suite (20 tests)
+│       └── *.test.ts(x)          # Unit, integration, and security test suites (155+ tests)
+```
+
+---
+
+## 2. Authentication Flow
+
+- **Authority**: Firebase Authentication is the sole source of truth for user identity.
+- **Provider**: `AuthContext.tsx` wraps the application, listening to `onAuthStateChanged()`.
+- **Session Freshness**: Critical security operations (e.g. account deletion) require recent authentication. `deleteAccount()` performs a pre-flight token check (`authTime` within 5 minutes) via `getIdTokenResult(true)` before deleting any Firestore data, preventing orphaned records if re-authentication is required.
+- **Account Isolation**: When switching accounts or signing out, `AuthContext` purges in-memory caches, active listeners, and localStorage keys (`flowfi_transactions`, `flowfi_session`, `flowfi_streak_{uid}`).
+
+---
+
+## 3. Transaction Data Flow & Firestore Architecture
+
+- **Single Firestore Instance**: Initialized once in `src/lib/firebase.ts` with `persistentLocalCache` (IndexedDB).
+- **Ownership Model**:
+  - Profiles: `/users/{userId}` (document ID equals `auth.uid`).
+  - Transactions: `/transactions/{transactionId}` (top-level collection with `userId` ownership field).
+- **Subscription Lifecycle**: `TransactionContext.tsx` maintains a single active `onSnapshot()` listener scoped strictly by `where("userId", "==", activeUid)`.
+  - When the user signs out or switches accounts, the listener is immediately detached (`unsubscribe()`), and state is cleared before attaching a new listener.
+- **Idempotent Writes**: All transaction creations assign client-side UUIDs or enforce `id`, preventing duplicate submissions on transient network retries.
+- **Scalable Account Deletion**: Transaction records are queried in bounded batches (`limit(400)`) and deleted iteratively using `writeBatch()`, preventing out-of-memory errors on large collections.
+
+---
+
+## 4. Financial Calculation Engine (`src/lib/financial.ts`)
+
+- **Integer Paise Precision**: All currency addition, subtraction, and aggregations convert Rupees to integer minor units (Paise: $1\text{ INR} = 100\text{ paise}$) via `toPaise()` before computing, then return Rupees via `toRupees()`. This prevents IEEE-754 floating-point errors (e.g., $0.1 + 0.2 = 0.30000000000000004$).
+- **Signed Deficit Accuracy**: `calculateSavingsRate()` computes true signed negative percentages when expenses exceed income (e.g., earning ₹20,000 and spending ₹30,000 reports $-50\%$, not $0\%$).
+- **Indian Number Grouping**: `formatCurrency()` formats amounts according to the Indian numbering system (e.g. `₹1,50,000` and `₹1,00,00,000` for 1 Crore).
+
+---
+
+## 5. Error Handling Architecture (`src/lib/errorHandler.ts`)
+
+- **Normalized Categorization**: Maps raw Firebase, network, and validation errors into user-friendly diagnostic objects (`AppErrorDetails`).
+- **Safe Logging**: `logError()` runs `sanitizeContext()` to scrub passwords, tokens, API keys, and sensitive financial identifiers before logging.
+- **Transient-Only Retries**: `withRetry()` uses bounded exponential backoff (2 attempts) strictly for transient network errors (`unavailable`, `deadline-exceeded`). Non-transient errors (`permission-denied`, validation errors) are never retried.
+- **Standardized UI Banners**: `ErrorRetryBanner` provides accessible error feedback with an immediate retry callback across pages.
+
+---
+
+## 6. Testing & Emulator Workflow
+
+### 6.1 Unit & Integration Tests (Vitest)
+Executes all unit tests in jsdom environment:
+```bash
+npx vitest run --exclude "src/test/emulator-rules.test.ts"
+```
+
+### 6.2 Real Firestore Security Rules Verification (Firestore Emulator)
+Executes authorization tests against the real Firebase Firestore Emulator Suite running locally:
+```bash
+npm run test:rules
+```
+*Note*: This command invokes `firebase emulators:exec --only firestore "vitest run src/test/emulator-rules.test.ts"`, which boots the emulator on port 8080, runs the 20 authorization test scenarios with `@firebase/rules-unit-testing`, and shuts down the emulator automatically.
+
+### 6.3 Code Quality & Build Checks
+```bash
+npm run lint         # ESLint validation
+npx tsc --noEmit     # TypeScript typechecking
+npm run build        # Production bundle build
+```
+
+---
+
+## 7. Important Development Conventions
+
+1. **Never Store Credentials Client-Side**: Never store passwords, password hashes, or security tokens in `localStorage`, `sessionStorage`, or cookies.
+2. **Import Categories from `src/lib/categories.ts`**: Do not declare category emojis or Tailwind CSS badge classes inside database layers.
+3. **Use `validateTransactionAmount`**: Validate all user-entered monetary amounts using `src/lib/validation.ts` to enforce positive values and the ₹100 Crore ceiling.
+4. **Use Integer Paise Arithmetic**: Never perform direct floating-point addition/subtraction on monetary values. Always use the helper functions in `src/lib/financial.ts`.
+5. **Always Scope Firestore Queries**: Always query Firestore with `where("userId", "==", user.uid)` to comply with Firestore Security Rules.
