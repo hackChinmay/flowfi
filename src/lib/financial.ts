@@ -15,8 +15,8 @@ export interface TransactionLike {
   type: string;
   category?: string;
   description?: string;
-  date?: any;
-  createdAt?: any;
+  date?: string | number | Date | { seconds: number; nanoseconds?: number } | null;
+  createdAt?: string | number | Date | { seconds: number; nanoseconds?: number } | null;
 }
 
 export interface CategoryBreakdownItem {
@@ -192,15 +192,21 @@ export function calculateSavingsProgress(currentSavings: number, savingsGoal: nu
 
 /**
  * Savings Rate = ((Total Income - Total Expenses) / Total Income) * 100.
- * Returns 0 if income <= 0 or if expenses exceed income.
+ * When expenses exceed income, returns a negative savings rate (dissaving/deficit rate)
+ * unless clampToZero is explicitly set to true.
+ * Returns 0 if income <= 0.
  */
-export function calculateSavingsRate(totalIncome: number, totalExpenses: number): number {
+export function calculateSavingsRate(
+  totalIncome: number,
+  totalExpenses: number,
+  clampToZero: boolean = false
+): number {
   const incPaise = toPaise(totalIncome);
   if (incPaise <= 0) return 0;
 
   const expPaise = toPaise(totalExpenses);
   const netSavingsPaise = incPaise - expPaise;
-  if (netSavingsPaise <= 0) return 0;
+  if (clampToZero && netSavingsPaise <= 0) return 0;
 
   return roundPercent((netSavingsPaise / incPaise) * 100, 1);
 }
@@ -226,7 +232,7 @@ export function calculateExpenseRatio(totalIncome: number, totalExpenses: number
  * Robustly parses a date from Firestore Timestamp ({ seconds, nanoseconds }),
  * ISO string, Date object, or numeric milliseconds.
  */
-export function parseTransactionDate(t: TransactionLike | any): Date {
+export function parseTransactionDate(t: TransactionLike | null | undefined): Date {
   if (!t) return new Date();
   const raw = t.date || t.createdAt;
   if (!raw) return new Date();

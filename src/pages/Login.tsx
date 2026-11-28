@@ -53,7 +53,7 @@ export default function Login() {
       }
 
       navigate("/dashboard");
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: "Login Failed",
         description: getErrorMessage(err),
@@ -70,7 +70,7 @@ export default function Login() {
     try {
       await signInWithGoogle();
       navigate("/dashboard");
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: "Google Login Failed",
         description: getErrorMessage(err),

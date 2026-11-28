@@ -22,9 +22,9 @@ vi.mock("capacitor-native-biometric", () => ({
 
 // Mock Firebase Auth and Firestore with controllable event emitters
 let authStateCallback: ((user: any) => void) | null = null;
-let firestoreSnapshotCallbacks: Map<string, (snap: any) => void> = new Map();
-let unsubscribeAuthSpy = vi.fn();
-let unsubscribeFirestoreSpy = vi.fn();
+const firestoreSnapshotCallbacks: Map<string, (snap: any) => void> = new Map();
+const unsubscribeAuthSpy = vi.fn();
+const unsubscribeFirestoreSpy = vi.fn();
 
 vi.mock("firebase/auth", () => ({
   getAuth: vi.fn(() => ({

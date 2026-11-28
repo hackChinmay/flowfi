@@ -15,7 +15,7 @@ import type { Transaction } from "@/lib/storage";
 import { auth, db } from "@/lib/firebase";
 
 // In-memory mock storage for Firestore documents
-let inMemoryStore: Map<string, any> = new Map();
+const inMemoryStore: Map<string, any> = new Map();
 
 vi.mock("@/lib/firebase", () => {
   const mockAuth = {

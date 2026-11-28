@@ -2,7 +2,6 @@ export interface User {
   id: string;
   fullName: string;
   email: string;
-  password: string;
   gender: string;
   profession: string;
   spendingLimit: number;
@@ -21,25 +20,9 @@ export interface Transaction {
   date: string;
 }
 
-const USERS_KEY = "flowfi_users";
 const TRANSACTIONS_KEY = "flowfi_transactions";
 const SESSION_KEY = "flowfi_session";
 const STREAK_KEY = "flowfi_streak";
-
-async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(password);
-  const hash = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
-function getUsers(): User[] {
-  return JSON.parse(localStorage.getItem(USERS_KEY) || "[]");
-}
-
-function saveUsers(users: User[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users));
-}
 
 export function getTransactions(): Transaction[] {
   return JSON.parse(localStorage.getItem(TRANSACTIONS_KEY) || "[]");
@@ -49,66 +32,17 @@ function saveTransactions(txns: Transaction[]) {
   localStorage.setItem(TRANSACTIONS_KEY, JSON.stringify(txns));
 }
 
-export async function signUp(data: Omit<User, "id" | "password" | "createdAt" | "spendingLimit"> & { password: string }): Promise<User> {
-  const users = getUsers();
-  if (users.find(u => u.email === data.email)) throw new Error("Email already registered");
-  const user: User = {
-    id: crypto.randomUUID(),
-    fullName: data.fullName,
-    email: data.email,
-    password: await hashPassword(data.password),
-    gender: data.gender,
-    profession: data.profession,
-    spendingLimit: 10000,
-    savingsGoal: 5000,
-    savingsGoalName: "Emergency Fund",
-    createdAt: new Date().toISOString(),
-  };
-  users.push(user);
-  saveUsers(users);
-  setSession(user.id);
-  return user;
-}
-
-export async function signIn(email: string, password: string): Promise<User> {
-  const users = getUsers();
-  const hashed = await hashPassword(password);
-  const user = users.find(u => u.email === email && u.password === hashed);
-  if (!user) throw new Error("Invalid email or password");
-  setSession(user.id);
-  return user;
-}
-
 export function signOut() {
   localStorage.removeItem(SESSION_KEY);
   localStorage.removeItem("auth_password");
   localStorage.removeItem("auth_email");
-  localStorage.removeItem(USERS_KEY);
+  localStorage.removeItem("flowfi_users");
   localStorage.removeItem(TRANSACTIONS_KEY);
 }
 
 export function clearUserData(userId?: string) {
   if (userId) {
     localStorage.removeItem(`${STREAK_KEY}_${userId}`);
-  }
-}
-
-function setSession(userId: string) {
-  localStorage.setItem(SESSION_KEY, userId);
-}
-
-export function getCurrentUser(): User | null {
-  const userId = localStorage.getItem(SESSION_KEY);
-  if (!userId) return null;
-  return getUsers().find(u => u.id === userId) || null;
-}
-
-export function updateUser(updates: Partial<User>) {
-  const users = getUsers();
-  const idx = users.findIndex(u => u.id === updates.id);
-  if (idx !== -1) {
-    users[idx] = { ...users[idx], ...updates };
-    saveUsers(users);
   }
 }
 
@@ -174,7 +108,12 @@ export function getStreak(userId: string): number {
   return 0;
 }
 
-export function calculateStreakFromTransactions(txns: { date?: any; createdAt?: any }[]): number {
+export function calculateStreakFromTransactions(
+  txns: {
+    date?: string | number | Date | { seconds: number; nanoseconds?: number } | null;
+    createdAt?: string | number | Date | { seconds: number; nanoseconds?: number } | null;
+  }[]
+): number {
   if (!txns || txns.length === 0) return 0;
 
   const dateSet = new Set<string>();

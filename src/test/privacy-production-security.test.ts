@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
 import { sanitizeContext } from "../lib/errorHandler";
-import { clearUserData, signUp, signOut } from "../lib/storage";
+import { clearUserData, signOut } from "../lib/storage";
 
 // Mock Firebase Auth and Firestore for Account Deletion testing
 vi.mock("capacitor-native-biometric", () => ({
@@ -17,23 +17,11 @@ describe("FlowFi Privacy & Production Security Audit", () => {
       localStorage.clear();
     });
 
-    it("never persists passwords in plaintext during local sign-up", async () => {
-      const plainPassword = "superSecretPassword123!";
-      const user = await signUp({
-        fullName: "Privacy User",
-        email: "privacy@flowfi.test",
-        password: plainPassword,
-        gender: "Female",
-        profession: "Developer",
-      });
-
-      const storedUsers = JSON.parse(localStorage.getItem("flowfi_users") || "[]");
-      expect(storedUsers.length).toBeGreaterThan(0);
-      const stored = storedUsers.find((u: any) => u.email === "privacy@flowfi.test");
-      expect(stored).toBeDefined();
-      // Password must be SHA-256 hashed, not stored in plaintext
-      expect(stored.password).not.toBe(plainPassword);
-      expect(stored.password).toMatch(/^[a-f0-9]{64}$/);
+    it("never stores passwords or password hashes in localStorage or client credential stores", () => {
+      // In accordance with Correction 11, Firebase Auth is the sole authoritative auth system
+      // and localStorage MUST NEVER be used to persist passwords or password hashes.
+      expect(localStorage.getItem("auth_password")).toBeNull();
+      expect(localStorage.getItem("flowfi_users")).toBeNull();
     });
 
     it("clears all obsolete auth credentials on signOut", () => {

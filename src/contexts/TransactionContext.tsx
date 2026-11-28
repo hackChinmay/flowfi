@@ -6,6 +6,8 @@ import {
   addTransaction as dbAddTransaction,
   updateTransaction as dbUpdateTransaction,
   deleteTransaction as dbDeleteTransaction,
+  TransactionInput,
+  TransactionUpdates,
 } from "@/lib/db";
 import { getErrorMessage, logError, withRetry } from "@/lib/errorHandler";
 import type { Transaction } from "@/lib/storage";
@@ -14,8 +16,8 @@ interface TransactionContextType {
   transactions: Transaction[];
   loading: boolean;
   error: string | null;
-  addTransaction: (data: any) => Promise<void>;
-  updateTransaction: (id: string, updates: Record<string, any>) => Promise<void>;
+  addTransaction: (data: TransactionInput) => Promise<void>;
+  updateTransaction: (id: string, updates: TransactionUpdates) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   refresh: () => void;
 }
@@ -117,7 +119,7 @@ export function TransactionProvider({ children }: { children: ReactNode }) {
     };
   }, [user?.uid, retryTrigger]);
 
-  const addTransaction = useCallback(async (data: any) => {
+  const addTransaction = useCallback(async (data: TransactionInput) => {
     const activeUid = user?.uid;
     if (!activeUid) {
       throw new Error("Unauthorized: Cannot add transaction without an active session");
@@ -130,7 +132,7 @@ export function TransactionProvider({ children }: { children: ReactNode }) {
     }
   }, [user?.uid]);
 
-  const updateTransaction = useCallback(async (id: string, updates: Record<string, any>) => {
+  const updateTransaction = useCallback(async (id: string, updates: TransactionUpdates) => {
     const activeUid = user?.uid;
     if (!activeUid) {
       throw new Error("Unauthorized: Cannot update transaction without an active session");

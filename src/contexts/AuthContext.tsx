@@ -38,6 +38,22 @@ export interface AppUser {
   streak?: number;
 }
 
+export class AccountDeletionError extends Error {
+  stage: "preflight" | "transactions" | "optional_collections" | "profile" | "local_storage" | "auth";
+  originalError?: unknown;
+
+  constructor(
+    message: string,
+    stage: "preflight" | "transactions" | "optional_collections" | "profile" | "local_storage" | "auth",
+    originalError?: unknown
+  ) {
+    super(message);
+    this.name = "AccountDeletionError";
+    this.stage = stage;
+    this.originalError = originalError;
+  }
+}
+
 interface AuthContextType {
   user: AppUser | null;
   loading: boolean;
@@ -60,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
   const authSessionRef = useRef<number>(0);
+  const isDeletingAccountRef = useRef<boolean>(false);
 
   // Handle redirect result (for mobile/APK)
   useEffect(() => {
@@ -256,14 +273,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // 🗑️ Permanently delete user account and all associated financial records
   const deleteAccount = useCallback(async () => {
+    if (isDeletingAccountRef.current) {
+      throw new Error("Account deletion is already in progress. Please wait.");
+    }
+
     const currentUser = auth.currentUser;
     if (!currentUser) {
       throw new Error("Unauthorized: No authenticated user to delete");
     }
 
     const uid = currentUser.uid;
+    isDeletingAccountRef.current = true;
 
     try {
+      // 0. Pre-flight session freshness verification
+      // Firebase Auth strictly requires recent authentication (~5 minutes) for account deletion.
+      // We verify credential freshness BEFORE deleting any Firestore data to prevent orphaned deletions.
+      try {
+        const tokenResult = await currentUser.getIdTokenResult(true);
+        const authTimeMs = new Date(tokenResult.authTime).getTime();
+        const sessionAgeMs = Date.now() - authTimeMs;
+        if (sessionAgeMs > 5 * 60 * 1000) {
+          throw new AccountDeletionError(
+            "For security, account deletion requires recent authentication. Please sign out, sign in again, and retry account deletion.",
+            "preflight"
+          );
+        }
+      } catch (preflightErr: unknown) {
+        if (preflightErr instanceof AccountDeletionError) {
+          throw preflightErr;
+        }
+        const msg = (preflightErr as { message?: string })?.message || "";
+        if (msg.includes("recent authentication")) {
+          throw new AccountDeletionError(msg, "preflight", preflightErr);
+        }
+      }
+
       // 1. Delete all user transactions from Firestore in chunks of up to 400
       try {
         const txQ = query(collection(db, "transactions"), where("userId", "==", uid));
@@ -275,9 +320,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           chunk.forEach((d) => batch.delete(d.ref));
           await batch.commit();
         }
-      } catch (err) {
+      } catch (err: unknown) {
         console.error("Failed to delete user transactions during account deletion:", err);
-        throw err;
+        throw new AccountDeletionError(
+          "Account deletion interrupted during transaction cleanup. Some transactions may remain. Please check your network and retry.",
+          "transactions",
+          err
+        );
       }
 
       // 2. Delete optional user collections (budgets, goals) if present
@@ -308,9 +357,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 3. Delete user profile document
       try {
         await deleteDoc(doc(db, "users", uid));
-      } catch (err) {
+      } catch (err: unknown) {
         console.error("Failed to delete user profile document during account deletion:", err);
-        throw err;
+        throw new AccountDeletionError(
+          "Account deletion failed while deleting user profile document. Please check your network and retry.",
+          "profile",
+          err
+        );
       }
 
       // 4. Scrub local storage and biometric credentials
@@ -330,21 +383,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 5. Delete Firebase Auth user
       try {
         await deleteUser(currentUser);
-      } catch (err: any) {
-        if (err?.code === "auth/requires-recent-login") {
-          throw new Error(
-            "For security, account deletion requires recent authentication. Please sign out, sign in again, and retry account deletion."
+      } catch (err: unknown) {
+        const authErr = err as { code?: string; message?: string };
+        if (authErr?.code === "auth/requires-recent-login") {
+          throw new AccountDeletionError(
+            "For security, account deletion requires recent authentication. Please sign out, sign in again, and retry account deletion.",
+            "auth",
+            err
           );
         }
-        throw err;
+        throw new AccountDeletionError(
+          "Cloud Firestore records were deleted, but Firebase Auth termination failed. Please re-authenticate and retry to complete account removal.",
+          "auth",
+          err
+        );
       }
 
-      // 6. Reset client state
+      // 6. Reset client state only after complete verified deletion
       setUser(null);
       setLoading(false);
-    } catch (err) {
-      console.error("Account deletion error:", err);
-      throw err;
+    } finally {
+      isDeletingAccountRef.current = false;
     }
   }, []);
 

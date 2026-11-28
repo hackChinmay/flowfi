@@ -100,7 +100,7 @@ export default function Profile() {
         description: "Your profile, transactions, and settings have been completely erased.",
       });
       navigate("/");
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Account deletion failed:", err);
       toast({
         title: "Account Deletion Failed",

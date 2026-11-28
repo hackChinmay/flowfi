@@ -24,9 +24,9 @@ export function categorizeError(error: unknown): AppErrorDetails {
     };
   }
 
-  const err = error as any;
-  const rawCode: string = err.code || "";
-  const rawMessage: string = err.message || String(error);
+  const err = error as { code?: string; message?: string } | null;
+  const rawCode: string = err?.code || "";
+  const rawMessage: string = err?.message || String(error);
 
   // 1. Firebase Authentication Errors
   if (rawCode.startsWith("auth/")) {
@@ -239,9 +239,9 @@ export function isTransientError(error: unknown): boolean {
 /**
  * Sanitizes context objects to ensure credentials, passwords, tokens, and PII are never logged.
  */
-export function sanitizeContext(context?: Record<string, any>): Record<string, any> {
+export function sanitizeContext(context?: Record<string, unknown>): Record<string, unknown> {
   if (!context) return {};
-  const sanitized: Record<string, any> = {};
+  const sanitized: Record<string, unknown> = {};
 
   const SENSITIVE_KEYS = [
     "password",
@@ -269,7 +269,7 @@ export function sanitizeContext(context?: Record<string, any>): Record<string, a
     if (isSensitive) {
       sanitized[key] = "[REDACTED]";
     } else if (typeof value === "object" && value !== null) {
-      sanitized[key] = sanitizeContext(value);
+      sanitized[key] = sanitizeContext(value as Record<string, unknown>);
     } else {
       sanitized[key] = value;
     }
@@ -281,7 +281,7 @@ export function sanitizeContext(context?: Record<string, any>): Record<string, a
 /**
  * Sanitized diagnostic logger. Excludes sensitive data and stack dumps in production.
  */
-export function logError(error: unknown, context?: Record<string, any>): void {
+export function logError(error: unknown, context?: Record<string, unknown>): void {
   const details = categorizeError(error);
   const cleanContext = sanitizeContext(context);
 

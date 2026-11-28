@@ -38,7 +38,7 @@ export default function Signup() {
         profession: form.profession,
       });
       navigate("/dashboard");
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({ title: "Registration Failed", description: getErrorMessage(err), variant: "destructive" });
     } finally {
       setLoading(false);

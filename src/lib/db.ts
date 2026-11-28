@@ -13,11 +13,39 @@ import {
   QueryConstraint,
   DocumentSnapshot
 } from "firebase/firestore";
-import { app, auth, db } from "./firebase";
+import { auth, db } from "./firebase";
 import { roundCurrency } from "./financial";
 
+export interface TransactionInput {
+  id?: string;
+  userId?: string;
+  amount: number | string;
+  type: "income" | "expense";
+  category: string;
+  description?: string;
+  date?: string | Date;
+  createdAt?: unknown;
+}
+
+export type TransactionUpdates = Partial<Omit<TransactionInput, "userId" | "createdAt">> & {
+  userId?: never;
+  createdAt?: never;
+};
+
+export interface TransactionRecord {
+  id: string;
+  userId?: string;
+  amount?: number;
+  type?: string;
+  category?: string;
+  description?: string;
+  date?: string;
+  createdAt?: unknown;
+  [key: string]: unknown;
+}
+
 // Add transaction with enforced authenticated user ownership, monetary rounding, and idempotent creation
-export const addTransaction = async (data: any, expectedUid?: string): Promise<string> => {
+export const addTransaction = async (data: TransactionInput, expectedUid?: string): Promise<string> => {
   const currentUid = auth.currentUser?.uid;
   if (!currentUid) {
     throw new Error("Unauthorized: User must be signed in to add transactions");
@@ -48,7 +76,7 @@ export const addTransaction = async (data: any, expectedUid?: string): Promise<s
 };
 
 // Update transaction with authenticated owner enforcement and immutable field protection
-export const updateTransaction = async (id: string, updates: Record<string, any>, expectedUid?: string) => {
+export const updateTransaction = async (id: string, updates: TransactionUpdates, expectedUid?: string) => {
   const currentUid = auth.currentUser?.uid;
   if (!currentUid) {
     throw new Error("Unauthorized: User must be signed in to update transactions");
@@ -59,13 +87,13 @@ export const updateTransaction = async (id: string, updates: Record<string, any>
   if (!id || typeof id !== "string") {
     throw new Error("Invalid transaction ID");
   }
-  const safeUpdates = { ...updates };
+  const safeUpdates: Record<string, unknown> = { ...updates };
   // Guard immutable fields
   delete safeUpdates.userId;
   delete safeUpdates.createdAt;
   if (safeUpdates.amount !== undefined) {
-    safeUpdates.amount = roundCurrency(safeUpdates.amount);
-    if (safeUpdates.amount <= 0) {
+    safeUpdates.amount = roundCurrency(safeUpdates.amount as number | string);
+    if ((safeUpdates.amount as number) <= 0) {
       throw new Error("Invalid amount: Transaction amount must be greater than zero");
     }
   }
@@ -120,13 +148,14 @@ export const getRecentTransactions = async (userId: string, count: number = 5) =
     );
     const snapshot = await getDocs(q);
     return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-  } catch (err: any) {
+  } catch (err: unknown) {
     // Graceful fallback if composite index is still building
-    console.warn("Falling back to client-filtered recent transactions:", err.message);
+    const errMsg = (err as Error)?.message || String(err);
+    console.warn("Falling back to client-filtered recent transactions:", errMsg);
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
-    const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-    docs.sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as TransactionRecord));
+    docs.sort((a, b) => new Date((b.date as string) || 0).getTime() - new Date((a.date as string) || 0).getTime());
     return docs.slice(0, count);
   }
 };
@@ -162,15 +191,16 @@ export const getPaginatedTransactions = async (
       lastDoc: snapshot.docs[snapshot.docs.length - 1] || null,
       hasMore: snapshot.docs.length === pageSize
     };
-  } catch (err: any) {
-    console.warn("Falling back to client-filtered paginated transactions:", err.message);
+  } catch (err: unknown) {
+    const errMsg = (err as Error)?.message || String(err);
+    console.warn("Falling back to client-filtered paginated transactions:", errMsg);
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
-    let docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    let docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as TransactionRecord));
     if (typeFilter) {
-      docs = docs.filter((d: any) => d.type === typeFilter);
+      docs = docs.filter((d) => d.type === typeFilter);
     }
-    docs.sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    docs.sort((a, b) => new Date((b.date as string) || 0).getTime() - new Date((a.date as string) || 0).getTime());
     return {
       transactions: docs.slice(0, pageSize),
       lastDoc: null,
@@ -199,15 +229,16 @@ export const getTransactionsByDateRange = async (
     );
     const snapshot = await getDocs(q);
     return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-  } catch (err: any) {
-    console.warn("Falling back to client-filtered date range:", err.message);
+  } catch (err: unknown) {
+    const errMsg = (err as Error)?.message || String(err);
+    console.warn("Falling back to client-filtered date range:", errMsg);
     const q = query(collection(db, "transactions"), where("userId", "==", userId));
     const snapshot = await getDocs(q);
-    const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as TransactionRecord));
     const startMs = new Date(startDate).getTime();
     const endMs = new Date(endDate).getTime();
-    return docs.filter((d: any) => {
-      const t = new Date(d.date || 0).getTime();
+    return docs.filter((d) => {
+      const t = new Date((d.date as string) || 0).getTime();
       return t >= startMs && t <= endMs;
     });
   }

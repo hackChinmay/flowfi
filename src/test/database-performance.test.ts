@@ -133,7 +133,7 @@ describe("Database Performance & Query Optimization", () => {
         { id: "201", userId: "userB", type: "expense", amount: 500, category: "Food", date: "2026-11-01T00:00:00.000Z" }
       ];
 
-      let currentSessionUser = "userB";
+      const currentSessionUser = "userB";
       const sessionCache = currentSessionUser === "userB" ? userBTxns : userATxns;
 
       expect(sessionCache.every(t => t.userId === "userB")).toBe(true);

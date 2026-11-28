@@ -163,9 +163,9 @@ describe("Financial Calculation Engine", () => {
     });
 
     it("handles null/undefined values safely", () => {
-      // @ts-ignore
+      // @ts-expect-error Testing invalid input fallback
       expect(calculateTotalIncome(null)).toBe(0);
-      // @ts-ignore
+      // @ts-expect-error Testing invalid input fallback
       expect(calculateTotalExpenses(undefined)).toBe(0);
       expect(toPaise(null)).toBe(0);
       expect(toPaise(undefined)).toBe(0);
